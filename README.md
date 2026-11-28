@@ -70,4 +70,31 @@ If a portable copy closes unexpectedly from a deeply nested folder, use a short 
 
 This release was checked on Windows 11 x64 with an ASUS PA348CGV on HDMI. Independent two-display behavior was exercised with simulated displays in the actual WinUI windows. The ARM64 build was cross-compiled and its native binaries were checked. Physical Windows on Arm, HDR and laptop backlight hardware still need device testing.
 
-All 78 automated tests passed in Release configuration. A separate WinUI run verified that a second login launch stays hidden and a manual launch reopens the existing instance. In that isolated run, ten seconds after hiding all three windows, the process used 177 MiB of working set. The original 45 MB target remains unmet.
+### Tray memory on Windows 11 x64
+
+On the same PC and monitor, we measured the installed releases during sign-in startup and after opening the tray panel, calibration window and hardware inspector. The table gives total process working set in MiB (1,048,576 bytes), including shared resident pages. After closing all windows, version 0.1.2 had one running LumaPaper process.
+
+| Resident state | 0.1.1 | 0.1.2 |
+| --- | ---: | ---: |
+| Tray only before opening the test windows | 138.68 | 21.46 |
+| Ten seconds after closing all three windows | 176.09 | 28.18 |
+| Sixty seconds after closing all three windows | — | 28.13 |
+
+At sixty seconds, the new host's private working set was 5.79 MiB and its private committed memory was 8.15 MiB.
+
+With every window closed, two automatic solar updates arrived 60.01 seconds apart. After the updates the tray host used 28.20 MiB.
+
+The older process kept its WinUI windows alive while hidden. After all three windows had been used, WinUI, the Windows App SDK and related messaging modules accounted for 24.56 MiB of resident image pages, graphics and composition modules for 15.84 MiB, and the graphics driver for 11.30 MiB. Other pages included Windows libraries, the CLR, private allocations and mapped data. The profiler cannot assign anonymous allocations to a specific library.
+
+With 0.1.2, the panel, calibration and inspector still load WinUI when open. In the inspector test the UI used 166.55 MiB of working set and the tray host used 28.04 MiB. Each figure includes that process's shared pages. Closing the last window releases the UI process.
+
+To reproduce the tray measurement, close every LumaPaper window, then run the following in PowerShell with 64-bit Python. The profiler reads the process from outside and does not trim its working set.
+
+```powershell
+$tray = Get-Process -Name LumaPaper.App
+py -3 scripts/measure_memory.py $tray.Id --scenario tray-idle --seconds 60 --output tray-idle.json
+```
+
+The Release build passed 83 automated tests, including ordered IPC writes, cancellation, reconnecting the UI, and hotkey delivery. Separate WinUI checks exercised language switching, pending brightness updates and reopening windows during shutdown. The installed x64 app also passed physical mouse checks on the Explorer notification icon and its menu.
+
+On the test PC, Windows could not register all the default shortcuts in either release. The tray panel's buttons remained available. With the PA348CGV at a 20% target and the saved paper-white profile active, hardware brightness stayed at 50% and the graphics driver rejected the requested color ramp in both releases. At a 90% target in 0.1.2, graphics-driver readback confirmed both neutral dimming and the saved paper-white adjustment. The inspector reports when a requested change fails verification.

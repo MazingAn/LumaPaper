@@ -4,6 +4,7 @@ Example: py -3 scripts/measure_memory.py 1234 --scenario tray-idle --seconds 10 
 All category totals count distinct resident virtual pages reported by QueryWorkingSet exactly once.
 """
 import argparse
+import collections
 import ctypes as C
 from ctypes import wintypes as W
 import datetime
