@@ -1,6 +1,6 @@
 # LumaPaper
 
-Hold a printout beside your monitor under a warm desk lamp. Even with the brightness turned down, the same page on screen can look blue beside the paper. LumaPaper lets you use the sheet as a reference, adjust the screen until the two whites look close, and save that setting for the next evening. [Watch the 30-second comparison](docs/media/same-page.mp4).
+When you check a printed page against a PDF at night, the screen can still look too bright and too blue at 20% brightness. LumaPaper lets you match the screen's brightness and warmth to the paper under your desk lamp, then save that setting for the next evening. [Watch the comparison with English captions](https://mazingan.github.io/LumaPaper/).
 
 LumaPaper runs in the Windows tray and adjusts each display individually. It also supports a sunrise and sunset schedule and works without a light sensor or camera. The interface is available in English and Simplified Chinese.
 
@@ -8,7 +8,7 @@ LumaPaper runs in the Windows tray and adjusts each display individually. It als
 
 ## Install and run
 
-1. Download the **x64 setup EXE** for an Intel or AMD PC, or the **ARM64 setup EXE** for Windows on Arm. If an earlier portable copy is running, right-click its tray icon and choose **Exit**. [Download a release](https://github.com/MazingAn/LumaPaper/releases/latest)
+1. Download the free [Windows x64 installer for Intel or AMD](https://github.com/MazingAn/LumaPaper/releases/download/v0.1.3/LumaPaper-0.1.3-windows-x64-setup.exe) or the [Windows ARM64 installer](https://github.com/MazingAn/LumaPaper/releases/download/v0.1.3/LumaPaper-0.1.3-windows-arm64-setup.exe). If an earlier portable copy is running, right-click its tray icon and choose **Exit**. [All releases](https://github.com/MazingAn/LumaPaper/releases)
 2. Run the installer. It installs LumaPaper for your Windows account and starts it in the notification area each time you sign in. Use **Settings → Apps → Startup** in Windows to change this later.
 3. Open **LumaPaper** from Start or click its tray icon. The language button in the upper-right corner switches between English and Simplified Chinese.
 

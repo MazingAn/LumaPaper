@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="See how matching a Windows screen to the paper on your desk changes a bright white PDF at night.">
+  <title>Paper beside a screen at night · LumaPaper</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI", system-ui, sans-serif; background: #171815; color: #f4f0e7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 68rem; margin: auto; padding: clamp(1.3rem, 5vw, 4.5rem); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .8rem clamp(2rem, 6vw, 5rem); }
+    header { align-self: end; }
+    .brand { color: #e8b791; font-weight: 650; letter-spacing: .02em; }
+    h1 { margin: 1rem 0; font-family: Georgia, serif; font-size: clamp(2.1rem, 4vw, 3.8rem); line-height: 1.04; font-weight: 500; }
+    p { margin: .75rem 0; color: #d8d5cc; line-height: 1.55; }
+    video { display: block; width: 100%; aspect-ratio: 4 / 5; align-self: center; grid-column: 2; grid-row: 1 / 3; border-radius: .6rem; background: #111; }
+    .downloads { align-self: start; }
+    nav { display: flex; flex-wrap: wrap; gap: .55rem; margin: .75rem 0; }
+    a { color: #edc2a1; text-underline-offset: .2em; }
+    nav a { display: inline-block; border: 1px solid #837a6a; border-radius: .4rem; padding: .7rem .9rem; color: #f3eee4; text-decoration: none; }
+    nav a:first-child { background: #f2dfc4; border-color: #f2dfc4; color: #241d16; }
+    a:focus-visible { outline: 3px solid #aadeff; outline-offset: 3px; }
+    @media (max-width: 42rem) {
+      main { grid-template-columns: 1fr; max-width: 30rem; }
+      video { grid-column: 1; grid-row: 2; }
+      .downloads { grid-row: 3; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">LumaPaper</div>
+      <h1>Why does a white PDF still glare at 20% brightness?</h1>
+      <p>Look at the paper on the right. Under the same desk lamp, the page on screen looks brighter and bluer. LumaPaper lets you adjust the screen to match the sheet and save that setting for tomorrow night.</p>
+    </header>
+    <video controls playsinline preload="metadata" width="1080" height="1350" poster="media/paper-at-night.jpg" aria-label="Screen and paper comparison with English narration and visible English captions">
+      <source src="media/same-page.mp4" type="video/mp4">
+      <a href="media/same-page.mp4">Download the captioned video</a>
+    </video>
+    <section class="downloads" aria-label="Windows downloads">
+      <p>Try it free on Windows</p>
+      <nav aria-label="Installers">
+        <a href="https://github.com/MazingAn/LumaPaper/releases/download/v0.1.3/LumaPaper-0.1.3-windows-x64-setup.exe">Download for Intel or AMD</a>
+        <a href="https://github.com/MazingAn/LumaPaper/releases/download/v0.1.3/LumaPaper-0.1.3-windows-arm64-setup.exe">Download for Arm</a>
+      </nav>
+      <p><a href="https://github.com/MazingAn/LumaPaper">Source and instructions on GitHub</a></p>
+    </section>
+  </main>
+</body>
+</html>
