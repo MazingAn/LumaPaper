@@ -10,6 +10,7 @@ using static LumaPaper.App.Localization.UiLanguage;
 namespace LumaPaper.App.ViewModels;
 
 public sealed record InspectorDisplay(string DisplayId, string Label);
+public sealed record InspectorShortcut(string ActionLabel, string ShortcutLabel);
 
 public sealed record DisplayTelemetry
 {
@@ -35,6 +36,7 @@ public sealed record DisplayTelemetry
 public partial class HardwareInspectorViewModel : ObservableObject
 {
     private readonly IAdaptationSession _coordinator;
+    private IReadOnlyList<HotkeyBinding> _hotkeys = [];
     private string? _offsetDisplayId;
     private int _lastOffset;
     private bool _updatingDisplays;
@@ -74,9 +76,35 @@ public partial class HardwareInspectorViewModel : ObservableObject
     [ObservableProperty] private string _errorMessage = "";
     [ObservableProperty] private bool _hasError;
 
-    public string HotkeyStatus => UiLanguage.HotkeysAvailable
-        ? T("默认快捷键已注册", "Default shortcuts registered")
-        : T("部分或全部快捷键未能注册", "Some or all shortcuts could not be registered");
+    public IReadOnlyList<InspectorShortcut> ShortcutRows =>
+    [
+        Shortcut(HotkeyAction.BrightnessUp, T("提高亮度", "Increase brightness")),
+        Shortcut(HotkeyAction.BrightnessDown, T("降低亮度", "Decrease brightness")),
+        Shortcut(HotkeyAction.TogglePaperWhite, T("切换纸白", "Toggle paper white")),
+        Shortcut(HotkeyAction.ResetDefault, T("恢复亮度基线", "Restore brightness baseline"))
+    ];
+
+    private InspectorShortcut Shortcut(HotkeyAction action, string label)
+    {
+        var binding = _hotkeys.FirstOrDefault(b => b.Action == action);
+        if (binding is null) return new(label, T("未注册", "Unavailable"));
+        List<string> keys = [];
+        if (binding.Modifiers.HasFlag(HotkeyModifiers.Windows)) keys.Add("Win");
+        if (binding.Modifiers.HasFlag(HotkeyModifiers.Control)) keys.Add("Ctrl");
+        if (binding.Modifiers.HasFlag(HotkeyModifiers.Alt)) keys.Add("Alt");
+        if (binding.Modifiers.HasFlag(HotkeyModifiers.Shift)) keys.Add("Shift");
+        keys.Add(binding.VirtualKey switch
+        {
+            0x26 => "↑",
+            0x28 => "↓",
+            >= 0x41 and <= 0x5A => ((char)binding.VirtualKey).ToString(),
+            >= 0x70 and <= 0x87 => $"F{binding.VirtualKey - 0x6F}",
+            _ => $"VK 0x{binding.VirtualKey:X2}"
+        });
+        string shortcut = string.Join(" + ", keys);
+        if (binding.IsFallback) shortcut += T("（备用）", " (alternate)");
+        return new(label, shortcut);
+    }
 
     public HardwareInspectorViewModel(IAdaptationSession coordinator)
     {
@@ -94,8 +122,13 @@ public partial class HardwareInspectorViewModel : ObservableObject
             UpdateSelectedTelemetry();
     }
 
-    public void RefreshTelemetry()
+    public void RefreshTelemetry(IReadOnlyList<HotkeyBinding>? hotkeys = null)
     {
+        if (hotkeys != null && !_hotkeys.SequenceEqual(hotkeys))
+        {
+            _hotkeys = hotkeys;
+            OnPropertyChanged(nameof(ShortcutRows));
+        }
         string? previousId = SelectedDisplay?.DisplayId;
         var next = _coordinator.Displays.Values.Select(display =>
             new InspectorDisplay(display.DisplayId, display.EdidModel + " · " + display.GdiDeviceName)).ToList();
@@ -135,7 +168,7 @@ public partial class HardwareInspectorViewModel : ObservableObject
         {
             BrightnessProtocol.DdcCi => "DDC/CI",
             BrightnessProtocol.Wmi => "WMI",
-            BrightnessProtocol.SoftwareGamma => T("软件伽马", "Software gamma"),
+            BrightnessProtocol.SoftwareGamma => T("SDR 软件调光", "SDR software dimming"),
             _ => T("不可用", "Unavailable")
         };
         var paper = _coordinator.PaperProfiles.FirstOrDefault(p => p.Id == profile.ActivePaperProfileId);

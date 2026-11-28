@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LumaPaper.Core.Engines;
+using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 
 namespace LumaPaper.Core.Ipc;
@@ -23,7 +24,8 @@ internal sealed record SessionRequest(Operation Operation, string? DisplayId = n
 internal sealed record ScreenRuntime(string Id, CoordinatorState State, int? Kelvin, bool LastApplyFailed, GammaSample[]? Gamma);
 internal sealed record SessionSnapshot(long Revision, AppConfig Config, CoordinatorState State, DisplayIdentity[] Displays,
     DisplayProfile[] Profiles, PaperWhiteProfile[] Papers, ScreenRuntime[] Screens);
-internal sealed record HostInfo(string? SelectedDisplayId, bool HotkeysAvailable, Guid TrayIconGuid, long TrayOwnerHwnd, uint TrayIconId);
+internal sealed record HostInfo(string? SelectedDisplayId, bool HotkeysAvailable, Guid TrayIconGuid, long TrayOwnerHwnd, uint TrayIconId,
+    HotkeyBinding[]? HotkeyBindings = null);
 internal sealed record Packet(PacketKind Kind, long Id = 0, SessionRequest? Request = null, UiIntent? Intent = null,
     SessionSnapshot? Snapshot = null, HostInfo? Host = null, bool Result = false, bool Cancelled = false, string? Error = null);
 

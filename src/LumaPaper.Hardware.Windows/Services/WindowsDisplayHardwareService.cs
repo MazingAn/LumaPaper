@@ -179,6 +179,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 
     private void OnTopologyWatcherChanged(object? sender, EventArgs e)
     {
+        if (_colorService is WindowsGammaColorService windowsColor) windowsColor.RefreshDimmingTargets();
         DisplayTopologyChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -202,7 +203,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 
         if (_colorService.IsHdrActive(entry.Identity.GdiDeviceName)) return false;
         var ramp = PaperWhiteMapper.BuildSoftwareBrightnessRamp(brightnessPercent);
-        bool applied = _colorService.ApplyGammaRamp(entry.Identity.GdiDeviceName, ramp);
+        bool applied = _colorService.ApplyDimmingRamp(entry.Identity.GdiDeviceName, ramp);
         if (applied) _softwareBrightness[displayId] = brightnessPercent;
         return applied;
     }

@@ -63,12 +63,10 @@ internal static class Program
         using var tray = new WindowsTrayIcon(Chinese(), action => dispatcher.Post(_ => Perform(action), null));
         void UpdateTrayLanguage(object? sender, EventArgs args) => tray.SetLanguage(Chinese());
         coordinator.StateChanged += UpdateTrayLanguage;
-        server.HotkeysAvailable = hotkeys.RegisterDefaultHotkeys();
         server.TrayIconGuid = WindowsTrayIcon.IconGuid;
         server.TrayOwnerHwnd = (long)tray.Handle;
         server.TrayIconId = WindowsTrayIcon.IconId;
         server.ExitRequested += (_, _) => stopping.TrySetResult();
-        server.Start();
 
         Task keyWork = Task.CompletedTask;
         async Task ApplyKeyAsync(Task previous, HotkeyAction key)
@@ -95,6 +93,9 @@ internal static class Program
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
         hotkeys.HotkeyPressed += (_, key) => dispatcher.Post(_ => keyWork = ApplyKeyAsync(keyWork, key), null);
+        hotkeys.RegisterDefaultHotkeys();
+        server.SetHotkeyBindings(hotkeys.RegisteredBindings);
+        server.Start();
         var activation = ThreadPool.RegisterWaitForSingleObject(show, (_, _) =>
             dispatcher.Post(_ => Perform(TrayAction.Open), null), null, Timeout.Infinite, false);
         var termination = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => stopping.TrySetResult(), null, Timeout.Infinite, false);

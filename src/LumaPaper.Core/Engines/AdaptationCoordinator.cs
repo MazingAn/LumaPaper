@@ -500,17 +500,17 @@ public sealed class AdaptationCoordinator : IAdaptationSession, IDisposable
                 paperProfile.LuminanceScale,
                 usesSoftwareBrightness ? profile.CurrentBrightness : null);
 
-            profile.LastApplyFailed = !_colorService.ApplyGammaRamp(display.GdiDeviceName, ramp);
+            profile.LastApplyFailed = !_colorService.ApplyDimmingRamp(display.GdiDeviceName, ramp);
         }
         else if (GetScheduledKelvin(display.DisplayId) is int kelvin)
         {
             var ramp = PaperWhiteMapper.BuildGammaRamp(kelvin, 1, usesSoftwareBrightness ? profile.CurrentBrightness : null);
-            profile.LastApplyFailed = !_colorService.ApplyGammaRamp(display.GdiDeviceName, ramp);
+            profile.LastApplyFailed = !_colorService.ApplyDimmingRamp(display.GdiDeviceName, ramp);
         }
         else if (usesSoftwareBrightness)
         {
             var ramp = PaperWhiteMapper.BuildSoftwareBrightnessRamp(profile.CurrentBrightness);
-            profile.LastApplyFailed = !_colorService.ApplyGammaRamp(display.GdiDeviceName, ramp);
+            profile.LastApplyFailed = !_colorService.ApplyDimmingRamp(display.GdiDeviceName, ramp);
         }
         else
         {

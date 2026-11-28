@@ -10,6 +10,10 @@ public sealed class WindowsGammaColorService : IColorCalibrationService
 {
     private sealed record AppliedRamp(string TargetPath, GammaRamp Original, GammaRamp LastReadback);
 
+    private sealed record DimmedOutput(string Target, GammaRamp Requested, GammaRamp ColorReadback, byte Alpha, IDimmingLayer Window);
+    private readonly Dictionary<string, DimmedOutput> _dimmed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<string, string, IDimmingLayer>? _createLayer;
+
     private readonly object _gate = new();
     private readonly Dictionary<string, AppliedRamp> _applied = new(StringComparer.OrdinalIgnoreCase);
     private readonly Func<string, GammaOutput> _getOutput;
@@ -17,18 +21,32 @@ public sealed class WindowsGammaColorService : IColorCalibrationService
     private readonly Func<string, GammaRamp, bool> _write;
     private bool _disposed;
 
-    public WindowsGammaColorService() : this(QueryOutput, CaptureGammaRampFromDc, SetGammaRampToDc) { }
+    public WindowsGammaColorService() : this(QueryOutput, CaptureGammaRampFromDc, SetGammaRampToDc,
+        (device, path) => new WindowsDimmingLayer(device, () => IsSafeOutput(QueryOutput(device), path))) { }
 
     internal WindowsGammaColorService(Func<string, GammaOutput> getOutput, Func<string, GammaRamp?> read,
-        Func<string, GammaRamp, bool> write)
+        Func<string, GammaRamp, bool> write, Func<string, string, IDimmingLayer>? createLayer = null)
     {
+        _createLayer = createLayer;
         _getOutput = getOutput;
         _read = read;
         _write = write;
     }
 
-    public bool IsHdrActive(string gdiDeviceName) =>
-        !string.IsNullOrWhiteSpace(gdiDeviceName) && _getOutput(gdiDeviceName).HdrActive == true;
+    public bool IsHdrActive(string gdiDeviceName)
+    {
+        if (string.IsNullOrWhiteSpace(gdiDeviceName)) return false;
+        lock (_gate)
+        {
+            var output = _getOutput(gdiDeviceName);
+            if (_dimmed.TryGetValue(gdiDeviceName, out var active) && !IsSafeOutput(output, active.Target))
+                RemoveLayer(gdiDeviceName);
+            return output.HdrActive == true;
+        }
+    }
+
+    private static bool IsSafeOutput(GammaOutput output, string target) =>
+        output.HdrActive == false && string.Equals(output.TargetPath, target, StringComparison.OrdinalIgnoreCase);
 
     private static unsafe GammaOutput QueryOutput(string device)
     {
@@ -84,48 +102,125 @@ public sealed class WindowsGammaColorService : IColorCalibrationService
         }
     }
 
-    public bool ApplyGammaRamp(string gdiDeviceName, GammaRamp ramp)
+    public bool ApplyGammaRamp(string gdiDeviceName, GammaRamp ramp) => Apply(gdiDeviceName, ramp, allowLayer: false);
+    public bool ApplyDimmingRamp(string gdiDeviceName, GammaRamp ramp) => Apply(gdiDeviceName, ramp, allowLayer: true);
+
+    private bool Apply(string device, GammaRamp requested, bool allowLayer)
     {
-        if (string.IsNullOrWhiteSpace(gdiDeviceName)) return false;
+        if (string.IsNullOrWhiteSpace(device)) return false;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var output = _getOutput(gdiDeviceName);
-            if (output.HdrActive != false || output.TargetPath is null) return false;
-            var before = _read(gdiDeviceName);
-            if (before is null) return false;
-
-            // Rebase after an external color-management change or reuse of DISPLAYn by a new panel.
-            _applied.TryGetValue(gdiDeviceName, out var previous);
-            if (previous is not null && (!string.Equals(previous.TargetPath, output.TargetPath, StringComparison.OrdinalIgnoreCase) ||
-                                         !Matches(before, previous.LastReadback, 0)))
+            var output = _getOutput(device);
+            if (_dimmed.TryGetValue(device, out var existing) && !IsSafeOutput(output, existing.Target))
             {
-                _applied.Remove(gdiDeviceName);
-                previous = null;
+                RemoveLayer(device);
+                existing = null;
             }
-            if (Matches(before, ramp, 0)) return true;
+            if (output.HdrActive != false || output.TargetPath is null) return false;
+            if (allowLayer && existing is not null && Matches(existing.Requested, requested, 0) &&
+                Matches(_read(device), existing.ColorReadback, 0) && existing.Window.Apply(existing.Alpha))
+                return true;
 
-            bool accepted = _write(gdiDeviceName, ramp);
-            var after = _read(gdiDeviceName);
-            var original = previous?.Original ?? before;
-            if (accepted && Matches(after, ramp) && !Matches(after, before, 0))
+            if (ApplyLut(device, requested, output))
             {
-                _applied[gdiDeviceName] = new(output.TargetPath, original, after!);
+                RemoveLayer(device);
                 return true;
             }
-            if (after is not null && Matches(after, before, 0))
-                return accepted && Matches(before, ramp);
 
-            // A driver can change part of a table and still fail verification. Undo this attempt.
-            if (_getOutput(gdiDeviceName) == output)
+            // A driver may reject a very low white level but accept the same chromaticity at full scale.
+            int white = Math.Max(requested.Red[^1], Math.Max(requested.Green[^1], requested.Blue[^1]));
+            int alpha = (int)Math.Round(255 * (1 - white / (double)ushort.MaxValue));
+            if (!allowLayer || _createLayer is null || alpha is <= 0 or >= 255) return false;
+            var original = GetNativeSnapshot(device);
+            if (original is null || !IsSafeOutput(_getOutput(device), output.TargetPath)) return false;
+            var colorOnly = WithChromaticity(original, requested, white);
+            if (!ApplyLut(device, colorOnly, output)) return false;
+
+            IDimmingLayer? layer = existing?.Window;
+            try
             {
-                _write(gdiDeviceName, before);
-                var restored = _read(gdiDeviceName);
-                if (restored is not null && !Matches(restored, before, 0))
-                    _applied[gdiDeviceName] = new(output.TargetPath, original, restored);
+                var readback = _read(device);
+                if (readback is not null && Matches(readback, colorOnly))
+                {
+                    layer ??= _createLayer(device, output.TargetPath);
+                    if (layer.Apply((byte)alpha))
+                    {
+                        _dimmed[device] = new(output.TargetPath, Copy(requested), readback, (byte)alpha, layer);
+                        return true;
+                    }
+                }
             }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            if (existing is null) layer?.Dispose();
+            ResetToNative(device);
             return false;
         }
+    }
+
+    private static GammaRamp WithChromaticity(GammaRamp original, GammaRamp requested, int white)
+    {
+        // The app's generated dimming ramps are channel gains. Preserve the native calibration curves.
+        var result = new GammaRamp();
+        for (int i = 0; i < GammaRamp.EntryCount; i++)
+        {
+            result.Red[i] = (ushort)Math.Round(original.Red[i] * (requested.Red[^1] / (double)white));
+            result.Green[i] = (ushort)Math.Round(original.Green[i] * (requested.Green[^1] / (double)white));
+            result.Blue[i] = (ushort)Math.Round(original.Blue[i] * (requested.Blue[^1] / (double)white));
+        }
+        return result;
+    }
+
+    internal void RefreshDimmingTargets()
+    {
+        lock (_gate)
+        {
+            foreach (var (device, state) in _dimmed.ToArray())
+                if (!IsSafeOutput(_getOutput(device), state.Target) || !state.Window.Apply(state.Alpha))
+                    ResetToNative(device);
+        }
+    }
+
+    private void RemoveLayer(string device)
+    {
+        if (_dimmed.Remove(device, out var state)) state.Window.Dispose();
+    }
+
+    private bool ApplyLut(string gdiDeviceName, GammaRamp ramp, GammaOutput output)
+    {
+        var before = _read(gdiDeviceName);
+        if (before is null) return false;
+
+        // Rebase after an external color-management change or reuse of DISPLAYn by a new panel.
+        _applied.TryGetValue(gdiDeviceName, out var previous);
+        if (previous is not null && (!string.Equals(previous.TargetPath, output.TargetPath, StringComparison.OrdinalIgnoreCase) ||
+                                     !Matches(before, previous.LastReadback, 0)))
+        {
+            _applied.Remove(gdiDeviceName);
+            previous = null;
+        }
+        if (Matches(before, ramp, 0)) return true;
+
+        bool accepted = _write(gdiDeviceName, ramp);
+        var after = _read(gdiDeviceName);
+        var original = previous?.Original ?? before;
+        if (accepted && Matches(after, ramp) && !Matches(after, before, 0))
+        {
+            _applied[gdiDeviceName] = new(output.TargetPath!, original, after!);
+            return true;
+        }
+        if (after is not null && Matches(after, before, 0))
+            return accepted && Matches(before, ramp);
+
+        // A driver can change part of a table and still fail verification. Undo this attempt.
+        if (_getOutput(gdiDeviceName) == output)
+        {
+            _write(gdiDeviceName, before);
+            var restored = _read(gdiDeviceName);
+            if (restored is not null && !Matches(restored, before, 0))
+                _applied[gdiDeviceName] = new(output.TargetPath!, original, restored);
+        }
+        return false;
     }
 
     public bool ResetToNative(string gdiDeviceName)
@@ -134,6 +229,7 @@ public sealed class WindowsGammaColorService : IColorCalibrationService
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            RemoveLayer(gdiDeviceName);
             if (!_applied.TryGetValue(gdiDeviceName, out var state)) return true;
 
             var output = _getOutput(gdiDeviceName);
@@ -164,6 +260,7 @@ public sealed class WindowsGammaColorService : IColorCalibrationService
         lock (_gate)
         {
             if (_disposed) return;
+            foreach (var device in _dimmed.Keys.ToArray()) RemoveLayer(device);
             foreach (var device in _applied.Keys.ToArray()) ResetToNative(device);
             _disposed = true;
         }

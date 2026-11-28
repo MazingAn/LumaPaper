@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
 using LumaPaper.Core.Engines;
+using LumaPaper.Core.Interfaces;
 using Microsoft.Win32.SafeHandles;
 
 namespace LumaPaper.Core.Ipc;
@@ -20,7 +21,14 @@ public sealed class SessionPipeServer(AdaptationCoordinator coordinator, string?
     private volatile Connection? _peer;
     private volatile string? _selected;
 
-    public bool HotkeysAvailable { get; set; }
+    private static readonly int HotkeyCount = Enum.GetValues<HotkeyAction>().Length;
+    private volatile HotkeyBinding[] _hotkeys = [];
+
+    public void SetHotkeyBindings(IReadOnlyList<HotkeyBinding> bindings)
+    {
+        _hotkeys = bindings.ToArray();
+        _peer?.Notify();
+    }
     public Guid TrayIconGuid { get; set; }
     public long TrayOwnerHwnd { get; set; }
     public uint TrayIconId { get; set; }
@@ -55,7 +63,11 @@ public sealed class SessionPipeServer(AdaptationCoordinator coordinator, string?
     }
 
     private void OnStateChanged(object? sender, EventArgs args) => _peer?.Notify();
-    private HostInfo GetHostInfo() => new(_selected, HotkeysAvailable, TrayIconGuid, TrayOwnerHwnd, TrayIconId);
+    private HostInfo GetHostInfo()
+    {
+        var hotkeys = _hotkeys;
+        return new(_selected, hotkeys.Length == HotkeyCount, TrayIconGuid, TrayOwnerHwnd, TrayIconId, hotkeys);
+    }
 
     private async Task<T> OnHostAsync<T>(Func<Task<T>> work, CancellationToken token)
     {

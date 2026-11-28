@@ -8,7 +8,6 @@ public static class UiLanguage
 {
     public static bool IsChinese { get; private set; } = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
     public static string Tag => IsChinese ? "zh-CN" : "en-US";
-    public static bool HotkeysAvailable { get; internal set; }
     public static event EventHandler? Changed;
 
     public static string T(string zh, string en) => IsChinese ? zh : en;

@@ -46,7 +46,6 @@ public sealed partial class App : Application
         }
         if (_exiting) return;
         UiLanguage.Initialize(_coordinator.Config.Language);
-        UiLanguage.HotkeysAvailable = _coordinator.HotkeysAvailable;
         UiLanguage.Changed += OnLanguageChanged;
         _coordinator.StateChanged += OnStateChanged;
         _coordinator.DisplaysUpdated += OnStateChanged;
@@ -166,7 +165,7 @@ public sealed partial class App : Application
             AttachWindow(_inspector);
             displayId ??= _flyout?.ViewModel.SelectedDisplay?.DisplayId;
         }
-        _inspector.ViewModel.RefreshTelemetry();
+        _inspector.ViewModel.RefreshTelemetry(_coordinator.HotkeyBindings);
         if (displayId is not null) _inspector.RestoreSelection(_inspector.ActiveSection, displayId);
         _inspector.AppWindow.Show();
         NativeWindowHelper.BringToForeground(_inspector);
@@ -205,7 +204,7 @@ public sealed partial class App : Application
         {
             _inspector = new HardwareInspectorWindow(inspectorModel, ShowCalibration);
             AttachWindow(_inspector);
-            inspectorModel.RefreshTelemetry();
+            inspectorModel.RefreshTelemetry(_coordinator.HotkeyBindings);
             _inspector.RestoreSelection(inspectorSection, inspectorId);
             if (showInspector) _inspector.AppWindow.Show();
         }
@@ -249,7 +248,8 @@ public sealed partial class App : Application
 
     private void RefreshInspector()
     {
-        if (!_exiting && _inspector?.AppWindow.IsVisible == true) _inspector.ViewModel.RefreshTelemetry();
+        if (!_exiting && _inspector?.AppWindow.IsVisible == true)
+            _inspector.ViewModel.RefreshTelemetry(_coordinator.HotkeyBindings);
     }
 
     private Task FinishWindowOperationsAsync() => Task.WhenAll(

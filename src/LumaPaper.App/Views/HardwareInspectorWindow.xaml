@@ -2,7 +2,8 @@
     x:Class="LumaPaper.App.Views.HardwareInspectorWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:l="using:LumaPaper.App.Localization">
+    xmlns:l="using:LumaPaper.App.Localization"
+    xmlns:vm="using:LumaPaper.App.ViewModels">
     <Grid x:Name="Root" RequestedTheme="Light">
         <Grid.Background>
             <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
@@ -161,7 +162,7 @@
                             <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='色彩模式', En='Color mode'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Hdr, Mode=OneWay}"/></TextBlock>
                             <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='目标亮度', En='Target brightness'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Brightness, Mode=OneWay}"/></TextBlock>
                             <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='纸白', En='Paper white'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Paper, Mode=OneWay}"/></TextBlock>
-                            <TextBlock Text="{l:Text Zh='伽马表预览', En='Gamma ramp preview'}" FontWeight="SemiBold" Margin="0,8,0,0"/>
+                            <TextBlock Text="{l:Text Zh='输出曲线预览', En='Output curve preview'}" FontWeight="SemiBold" Margin="0,8,0,0"/>
                             <TextBlock IsTextSelectionEnabled="True" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Text="{x:Bind ViewModel.Telemetry.Ramp, Mode=OneWay}"/>
                         </StackPanel>
                     </Expander>
@@ -190,10 +191,17 @@
                         <Border Style="{StaticResource Card}">
                             <StackPanel Spacing="7">
                                 <TextBlock Style="{StaticResource SectionTitle}" Text="{l:Text Zh='全局快捷键', En='Global shortcuts'}"/>
-                                <TextBlock Style="{StaticResource FineText}" Text="{x:Bind ViewModel.HotkeyStatus}"/>
-                                <TextBlock Text="{l:Text Zh='Win + Alt + ↑ / ↓　调整亮度', En='Win + Alt + ↑ / ↓　 Adjust brightness'}"/>
-                                <TextBlock Text="{l:Text Zh='Win + Alt + P　切换纸白', En='Win + Alt + P　 Toggle paper white'}"/>
-                                <TextBlock Text="{l:Text Zh='Win + Alt + R　恢复基线', En='Win + Alt + R　 Restore baseline'}"/>
+                                <ItemsControl ItemsSource="{x:Bind ViewModel.ShortcutRows, Mode=OneWay}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:InspectorShortcut">
+                                            <Grid ColumnSpacing="12" Padding="0,3">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind ActionLabel}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="1" Text="{x:Bind ShortcutLabel}" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </StackPanel>
                         </Border>
                     </StackPanel>

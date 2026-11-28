@@ -266,7 +266,7 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             {
                 BrightnessProtocol.DdcCi => "DDC/CI",
                 BrightnessProtocol.Wmi => "WMI",
-                BrightnessProtocol.SoftwareGamma => T("软件调光", "Software gamma"),
+                BrightnessProtocol.SoftwareGamma => T("软件调光", "Software dimming"),
                 _ => ""
             };
 

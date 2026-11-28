@@ -1,4 +1,5 @@
 using LumaPaper.Core.Engines;
+using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Ipc;
 using LumaPaper.Core.Models;
 using System.Collections.Concurrent;
@@ -74,13 +75,25 @@ public partial class AdaptationCoordinatorTests
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         using var core = await CreatePipeTestHostAsync();
         string name = TestPipeName();
-        await using var server = new SessionPipeServer(core, name) { HotkeysAvailable = true, TrayIconGuid = Guid.NewGuid(), TrayIconId = 39 };
+        await using var server = new SessionPipeServer(core, name) { TrayIconGuid = Guid.NewGuid(), TrayIconId = 39 };
+        var bindings = new HotkeyBinding[]
+        {
+            new(HotkeyAction.BrightnessUp, HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift, 0x26, true),
+            new(HotkeyAction.BrightnessDown, HotkeyModifiers.Windows | HotkeyModifiers.Alt, 0x28, false),
+            new(HotkeyAction.TogglePaperWhite, HotkeyModifiers.Windows | HotkeyModifiers.Alt, 0x50, false),
+            new(HotkeyAction.ResetDefault, HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Shift, 0x78, true)
+        };
+        server.SetHotkeyBindings(bindings);
         server.Start();
         using var ui = new RemoteSession(name);
         await ui.ConnectAsync(limit.Token);
         Assert.Equal(server.TrayIconGuid, ui.TrayIconGuid);
         Assert.Equal(39u, ui.TrayIconId);
         Assert.True(ui.HotkeysAvailable);
+        Assert.Equal(bindings, ui.HotkeyBindings);
+        server.SetHotkeyBindings(bindings[..2]);
+        while (ui.HotkeysAvailable) await Task.Delay(20, limit.Token);
+        Assert.Equal(bindings[..2], ui.HotkeyBindings);
         Assert.Equal(new[] { 64, 128, 192, 255 }, ui.GetNativeGammaSamples("one")!.Select(s => s.Index));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

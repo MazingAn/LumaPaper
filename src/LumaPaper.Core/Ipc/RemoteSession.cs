@@ -31,6 +31,7 @@ public sealed class RemoteSession(string? pipeName = null) : IAdaptationSession,
     }
 
     public bool HotkeysAvailable => _view.Host.HotkeysAvailable;
+    public IReadOnlyList<HotkeyBinding> HotkeyBindings => _view.Host.HotkeyBindings?.ToArray() ?? [];
     public Guid TrayIconGuid => _view.Host.TrayIconGuid;
     public long TrayOwnerHwnd => _view.Host.TrayOwnerHwnd;
     public uint TrayIconId => _view.Host.TrayIconId;
