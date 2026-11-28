@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 
@@ -27,19 +28,43 @@ public sealed class AdaptationCoordinator : IDisposable
     private AppConfig _config = new();
 
     private SynchronizationContext? _context;
-    private bool _ticking;
+    private int _ticking;
     private bool _initialized;
-    private readonly SemaphoreSlim _refreshLock = new(1, 1);
-    private readonly SemaphoreSlim _paperLock = new(1, 1);
+    private readonly SemaphoreSlim _stateLock = new(1, 1);
     private Timer? _backgroundTimer;
-    private DateTime? _overrideExpiresAtUtc;
-    private DateTime? _easeBackStartedAtUtc;
-    private readonly Dictionary<string, int> _easeBackStartBrightness = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record SolarOverride(DateTime ExpiresAtUtc, int Brightness, bool Easing = false);
+    private readonly ConcurrentDictionary<string, SolarOverride> _overrides = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     public const int EaseBackDurationSeconds = 120;
 
-    public CoordinatorState State { get; private set; } = CoordinatorState.Manual;
+    public CoordinatorState State => _config.ActiveMode != AdaptationMode.SolarSchedule ? CoordinatorState.Manual
+        : _overrides.Values.Any(o => !o.Easing) ? CoordinatorState.ManualOverrideActive
+        : !_overrides.IsEmpty ? CoordinatorState.EasingBackToSolar : CoordinatorState.SolarTracking;
+
+    public CoordinatorState GetDisplayState(string displayId)
+    {
+        if (_config.ActiveMode != AdaptationMode.SolarSchedule) return CoordinatorState.Manual;
+        if (string.IsNullOrEmpty(displayId) || !_overrides.TryGetValue(displayId, out var active))
+            return CoordinatorState.SolarTracking;
+        return active.Easing ? CoordinatorState.EasingBackToSolar : CoordinatorState.ManualOverrideActive;
+    }
+
+    private readonly record struct StateLease(SemaphoreSlim Gate) : IDisposable
+    {
+        public void Dispose() => Gate.Release();
+    }
+
+    private async Task<StateLease> EnterStateAsync(CancellationToken cancellationToken)
+    {
+        await _stateLock.WaitAsync(cancellationToken);
+        if (_disposed)
+        {
+            _stateLock.Release();
+            throw new ObjectDisposedException(nameof(AdaptationCoordinator));
+        }
+        return new StateLease(_stateLock);
+    }
     public AppConfig Config => _config;
     public IReadOnlyDictionary<string, DisplayIdentity> Displays => _displays;
     public IReadOnlyDictionary<string, DisplayProfile> Profiles => _profiles;
@@ -69,6 +94,8 @@ public sealed class AdaptationCoordinator : IDisposable
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        using var lease = await EnterStateAsync(cancellationToken);
+        if (_initialized) return;
         _context = SynchronizationContext.Current;
         _config = await _storageService.LoadAppConfigAsync(cancellationToken);
         var savedProfiles = await _storageService.LoadDisplayProfilesAsync(cancellationToken);
@@ -79,96 +106,106 @@ public sealed class AdaptationCoordinator : IDisposable
 
         _paperProfiles.Clear();
         _paperProfiles.AddRange(await _storageService.LoadPaperProfilesAsync(cancellationToken));
+        var paperIds = _paperProfiles.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var profile in _profiles.Values)
+            if (!paperIds.Contains(profile.ActivePaperProfileId) && _paperProfiles.Count > 0)
+                profile.ActivePaperProfileId = _paperProfiles[0].Id;
 
-        await RefreshDisplaysAsync(applyDefaults: true, cancellationToken);
-
-        State = _config.ActiveMode == AdaptationMode.SolarSchedule
-            ? CoordinatorState.SolarTracking
-            : CoordinatorState.Manual;
-
+        await RefreshDisplaysCoreAsync(applyDefaults: true, cancellationToken);
+        if (_disposed) return;
         _initialized = true;
-        _backgroundTimer = new Timer(OnBackgroundTick, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(60));
+        _backgroundTimer = new Timer(OnBackgroundTick);
+        ScheduleNextTick();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task RefreshDisplaysAsync(bool applyDefaults = false, CancellationToken cancellationToken = default)
     {
-        await _refreshLock.WaitAsync(cancellationToken);
-        try
+        using var lease = await EnterStateAsync(cancellationToken);
+        await RefreshDisplaysCoreAsync(applyDefaults, cancellationToken);
+    }
+
+    private async Task RefreshDisplaysCoreAsync(bool applyDefaults, CancellationToken cancellationToken)
+    {
+        var enumerated = await _hardwareService.EnumerateDisplaysAsync(cancellationToken);
+        var present = enumerated.Select(d => d.DisplayId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string missing in _displays.Keys.Where(id => !present.Contains(id)).ToArray())
         {
-            var enumerated = await _hardwareService.EnumerateDisplaysAsync(cancellationToken);
-            var present = enumerated.Select(d => d.DisplayId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (string missing in _displays.Keys.Where(id => !present.Contains(id)).ToArray())
-                _displays.Remove(missing);
+            _displays.Remove(missing);
+            _overrides.TryRemove(missing, out _);
+        }
 
-            foreach (var detected in enumerated)
+        foreach (var detected in enumerated)
+        {
+            var display = !applyDefaults && _displays.TryGetValue(detected.DisplayId, out var previous)
+                         && previous.HardwareWriteRejected && previous.GdiDeviceName == detected.GdiDeviceName
+                ? detected with { HardwareWriteRejected = true }
+                : detected;
+            _displays[display.DisplayId] = display;
+            bool isNew = !_profiles.TryGetValue(display.DisplayId, out var profile);
+            // Older releases keyed a screen without a serial number by its GDI name.
+            if (isNew && display.SerialNumberHash.Length == 0)
             {
-                var display = !applyDefaults && _displays.TryGetValue(detected.DisplayId, out var previous)
-                             && previous.HardwareWriteRejected && previous.GdiDeviceName == detected.GdiDeviceName
-                    ? detected with { HardwareWriteRejected = true }
-                    : detected;
-                _displays[display.DisplayId] = display;
-                bool isNew = !_profiles.TryGetValue(display.DisplayId, out var profile);
-                // Older releases keyed a screen without a serial number by its GDI name.
-                if (isNew && display.SerialNumberHash.Length == 0)
+                string legacyId = display.GdiDeviceName.Replace('\\', '_').TrimStart('_');
+                if (_profiles.TryGetValue(legacyId, out var legacy) && legacy.EdidModel == display.EdidModel &&
+                    legacy.GdiDeviceName == display.GdiDeviceName && !present.Contains(legacyId))
                 {
-                    string legacyId = display.GdiDeviceName.Replace('\\', '_').TrimStart('_');
-                    if (_profiles.TryGetValue(legacyId, out var legacy) && legacy.EdidModel == display.EdidModel &&
-                        legacy.GdiDeviceName == display.GdiDeviceName && !present.Contains(legacyId))
-                    {
-                        _profiles.Remove(legacyId);
-                        legacy.DisplayId = display.DisplayId;
-                        _profiles[display.DisplayId] = profile = legacy;
-                        isNew = false;
-                    }
-                }
-                if (isNew || profile is null)
-                {
-                    int defaultBrightness = BaselineCalculator.ComputeDefaultBrightness(
-                        display.IsLaptop,
-                        display.MaxLuminanceNits,
-                        display.IsHdrCapable);
-
-                    profile = new DisplayProfile
-                    {
-                        DisplayId = display.DisplayId,
-                        GdiDeviceName = display.GdiDeviceName,
-                        EdidModel = display.EdidModel,
-                        SerialNumberHash = display.SerialNumberHash,
-                        DdcSupported = display.DdcSupported,
-                        WmiSupported = display.WmiSupported,
-                        HdrActive = display.IsHdrActive,
-                        HardwareDefaultBrightness = defaultBrightness,
-                        CurrentBrightness = defaultBrightness,
-                        PaperWhiteEnabled = false,
-                        ActivePaperProfileId = _paperProfiles.FirstOrDefault()?.Id ?? "prof-warm-lamp-01"
-                    };
-                    _profiles[display.DisplayId] = profile;
-                }
-                else
-                {
-                    profile.GdiDeviceName = display.GdiDeviceName;
-                    profile.DdcSupported = display.DdcSupported;
-                    profile.WmiSupported = display.WmiSupported;
-                    profile.HdrActive = display.IsHdrActive;
-                }
-
-                if (applyDefaults)
-                {
-                    await ApplyDisplayStateAsync(display, profile, cancellationToken);
+                    _profiles.Remove(legacyId);
+                    legacy.DisplayId = display.DisplayId;
+                    _profiles[display.DisplayId] = profile = legacy;
+                    isNew = false;
                 }
             }
+            if (isNew || profile is null)
+            {
+                int defaultBrightness = BaselineCalculator.ComputeDefaultBrightness(
+                    display.IsLaptop,
+                    display.MaxLuminanceNits,
+                    display.IsHdrCapable);
 
-            await _storageService.SaveDisplayProfilesAsync(_profiles.Values, cancellationToken);
-            DisplaysUpdated?.Invoke(this, EventArgs.Empty);
+                profile = new DisplayProfile
+                {
+                    DisplayId = display.DisplayId,
+                    GdiDeviceName = display.GdiDeviceName,
+                    EdidModel = display.EdidModel,
+                    SerialNumberHash = display.SerialNumberHash,
+                    DdcSupported = display.DdcSupported,
+                    WmiSupported = display.WmiSupported,
+                    HdrActive = display.IsHdrActive,
+                    HardwareDefaultBrightness = defaultBrightness,
+                    CurrentBrightness = defaultBrightness,
+                    PaperWhiteEnabled = false,
+                    ActivePaperProfileId = _paperProfiles.FirstOrDefault()?.Id ?? "prof-warm-lamp-01"
+                };
+                _profiles[display.DisplayId] = profile;
+            }
+            else
+            {
+                profile.GdiDeviceName = display.GdiDeviceName;
+                profile.DdcSupported = display.DdcSupported;
+                profile.WmiSupported = display.WmiSupported;
+                profile.HdrActive = display.IsHdrActive;
+            }
+
+            if (applyDefaults)
+            {
+                if (_config.ActiveMode == AdaptationMode.SolarSchedule)
+                    UpdateSolarBrightness(profile, _nowProvider(), _utcNowProvider());
+                await ApplyDisplayStateAsync(display, profile, cancellationToken);
+            }
         }
-        finally
-        {
-            _refreshLock.Release();
-        }
+
+        await _storageService.SaveDisplayProfilesAsync(_profiles.Values, cancellationToken);
+        DisplaysUpdated?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task SetManualBrightnessAsync(string displayId, int brightnessPercent, CancellationToken cancellationToken = default)
+    {
+        using var lease = await EnterStateAsync(cancellationToken);
+        await SetManualBrightnessCoreAsync(displayId, brightnessPercent);
+    }
+
+    private async Task SetManualBrightnessCoreAsync(string displayId, int brightnessPercent)
     {
         if (!_displays.TryGetValue(displayId, out var display) || !_profiles.TryGetValue(displayId, out var profile))
         {
@@ -181,57 +218,57 @@ public sealed class AdaptationCoordinator : IDisposable
 
         if (_config.ActiveMode == AdaptationMode.SolarSchedule)
         {
-            State = CoordinatorState.ManualOverrideActive;
-            _easeBackStartedAtUtc = null;
-            _overrideExpiresAtUtc = _utcNowProvider().AddMinutes(Math.Max(1, _config.OverrideCooldownMinutes));
+            _overrides[displayId] = new SolarOverride(
+                _utcNowProvider().AddMinutes(Math.Clamp(_config.OverrideCooldownMinutes, 1, 1440)), clamped);
+            ScheduleNextTick();
         }
 
-        await ApplyDisplayStateAsync(display, profile, cancellationToken);
-        await _storageService.SaveDisplayProfilesAsync(_profiles.Values, cancellationToken);
+        // Once a hardware change begins, finish saving its matching profile even if its caller is cancelled.
+        await ApplyDisplayStateAsync(display, profile, CancellationToken.None);
+        await _storageService.SaveDisplayProfilesAsync(_profiles.Values, CancellationToken.None);
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public Task AdjustBrightnessAsync(string displayId, int deltaPercent, CancellationToken cancellationToken = default)
+    public async Task AdjustBrightnessAsync(string displayId, int deltaPercent, CancellationToken cancellationToken = default)
     {
-        if (!_profiles.TryGetValue(displayId, out var profile))
-        {
-            return Task.CompletedTask;
-        }
-
-        return SetManualBrightnessAsync(displayId, profile.CurrentBrightness + deltaPercent, cancellationToken);
+        using var lease = await EnterStateAsync(cancellationToken);
+        if (_profiles.TryGetValue(displayId, out var profile))
+            await SetManualBrightnessCoreAsync(displayId, profile.CurrentBrightness + deltaPercent);
     }
 
-    public Task ResetToHardwareDefaultAsync(string displayId, CancellationToken cancellationToken = default)
+    public async Task ResetToHardwareDefaultAsync(string displayId, CancellationToken cancellationToken = default)
     {
-        if (!_profiles.TryGetValue(displayId, out var profile))
-        {
-            return Task.CompletedTask;
-        }
-
-        return SetManualBrightnessAsync(displayId, profile.HardwareDefaultBrightness, cancellationToken);
+        using var lease = await EnterStateAsync(cancellationToken);
+        if (_profiles.TryGetValue(displayId, out var profile))
+            await SetManualBrightnessCoreAsync(displayId, profile.HardwareDefaultBrightness);
     }
 
     public async Task SetAdaptationModeAsync(AdaptationMode mode, CancellationToken cancellationToken = default)
     {
-        var wasSolar = _config.ActiveMode == AdaptationMode.SolarSchedule;
+        using var lease = await EnterStateAsync(cancellationToken);
+        var previousMode = _config.ActiveMode;
         _config.ActiveMode = mode;
-        _overrideExpiresAtUtc = null;
-        _easeBackStartedAtUtc = null;
-
-        State = mode == AdaptationMode.SolarSchedule
-            ? CoordinatorState.SolarTracking
-            : CoordinatorState.Manual;
-
-        await _storageService.SaveAppConfigAsync(_config, cancellationToken);
+        try { await _storageService.SaveAppConfigAsync(_config, cancellationToken); }
+        catch
+        {
+            _config.ActiveMode = previousMode;
+            throw;
+        }
+        _overrides.Clear();
+        ScheduleNextTick();
 
         if (mode == AdaptationMode.SolarSchedule)
         {
-            await EvaluateSolarStepAsync(cancellationToken);
+            await EvaluateSolarStepCoreAsync(CancellationToken.None);
+            return;
         }
-        else if (wasSolar)
+        if (previousMode == AdaptationMode.SolarSchedule)
         {
+            foreach (var profile in _profiles.Values)
+                profile.CurrentBrightness = Math.Clamp(profile.HardwareDefaultBrightness + profile.UserOffset, 0, 100);
+            await _storageService.SaveDisplayProfilesAsync(_profiles.Values, CancellationToken.None);
             foreach (var display in _displays.Values.ToArray())
-                await ApplyDisplayStateAsync(display, _profiles[display.DisplayId], cancellationToken);
+                await ApplyDisplayStateAsync(display, _profiles[display.DisplayId], CancellationToken.None);
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
@@ -239,152 +276,131 @@ public sealed class AdaptationCoordinator : IDisposable
 
     public async Task SetPaperWhiteAsync(string displayId, bool enabled, string? paperProfileId = null, CancellationToken cancellationToken = default)
     {
+        using var lease = await EnterStateAsync(cancellationToken);
         if (!_displays.TryGetValue(displayId, out var display) || !_profiles.TryGetValue(displayId, out var profile))
         {
             return;
         }
 
-        profile.PaperWhiteEnabled = enabled;
         if (!string.IsNullOrWhiteSpace(paperProfileId))
         {
+            if (!_paperProfiles.Any(p => p.Id == paperProfileId))
+                throw new ArgumentException("The selected paper profile is no longer available.", nameof(paperProfileId));
             profile.ActivePaperProfileId = paperProfileId;
         }
+        profile.PaperWhiteEnabled = enabled;
 
-        await ApplyDisplayStateAsync(display, profile, cancellationToken);
-        await _storageService.SaveDisplayProfilesAsync(_profiles.Values, cancellationToken);
+        await ApplyDisplayStateAsync(display, profile, CancellationToken.None);
+        await _storageService.SaveDisplayProfilesAsync(_profiles.Values, CancellationToken.None);
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task SavePaperProfileAsync(PaperWhiteProfile profile, CancellationToken cancellationToken = default)
     {
-        await _paperLock.WaitAsync(cancellationToken);
-        try
-        {
-            var next = _paperProfiles.ToList();
-            int existingIndex = next.FindIndex(p => p.Id == profile.Id);
-            if (existingIndex >= 0) next[existingIndex] = profile;
-            else next.Add(profile);
-            await _storageService.SavePaperProfilesAsync(next, cancellationToken);
-            _paperProfiles.Clear();
-            _paperProfiles.AddRange(next);
-            StateChanged?.Invoke(this, EventArgs.Empty);
-        }
-        finally
-        {
-            _paperLock.Release();
-        }
+        using var lease = await EnterStateAsync(cancellationToken);
+        var next = _paperProfiles.ToList();
+        int existingIndex = next.FindIndex(p => p.Id == profile.Id);
+        if (profile.IsBuiltIn || (existingIndex >= 0 && next[existingIndex].IsBuiltIn))
+            throw new InvalidOperationException("Built-in paper profiles cannot be overwritten.");
+        if (existingIndex >= 0) next[existingIndex] = profile;
+        else next.Add(profile);
+        await _storageService.SavePaperProfilesAsync(next, cancellationToken);
+        _paperProfiles.Clear();
+        _paperProfiles.AddRange(next);
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task<bool> DeletePaperProfileAsync(string profileId, CancellationToken cancellationToken = default)
     {
-        await _paperLock.WaitAsync(cancellationToken);
-        try
+        using var lease = await EnterStateAsync(cancellationToken);
+        var profile = _paperProfiles.FirstOrDefault(p => p.Id == profileId);
+        if (profile is null || profile.IsBuiltIn || _profiles.Values.Any(p => p.PaperWhiteEnabled && p.ActivePaperProfileId == profileId))
+            return false;
+        var remaining = _paperProfiles.Where(p => p.Id != profileId).ToList();
+        if (remaining.Count == 0) remaining = PaperWhiteProfileCatalog.CreateDefaults();
+        var fallback = remaining[0].Id;
+        var affected = _profiles.Values.Where(p => p.ActivePaperProfileId == profileId).ToArray();
+        if (affected.Length > 0)
         {
-            var profile = _paperProfiles.FirstOrDefault(p => p.Id == profileId);
-            if (profile is null || profile.IsBuiltIn || _profiles.Values.Any(p => p.PaperWhiteEnabled && p.ActivePaperProfileId == profileId))
-                return false;
-            var remaining = _paperProfiles.Where(p => p.Id != profileId).ToList();
-            if (remaining.Count == 0) remaining = PaperWhiteProfileCatalog.CreateDefaults();
-            var fallback = remaining[0].Id;
-            foreach (var display in _profiles.Values.Where(p => p.ActivePaperProfileId == profileId))
-                display.ActivePaperProfileId = fallback;
-            await _storageService.SaveDisplayProfilesAsync(_profiles.Values, cancellationToken);
-            await _storageService.SavePaperProfilesAsync(remaining, cancellationToken);
-            _paperProfiles.Clear();
-            _paperProfiles.AddRange(remaining);
-            StateChanged?.Invoke(this, EventArgs.Empty);
-            return true;
+            foreach (var display in affected) display.ActivePaperProfileId = fallback;
+            try { await _storageService.SaveDisplayProfilesAsync(_profiles.Values, cancellationToken); }
+            catch
+            {
+                foreach (var display in affected) display.ActivePaperProfileId = profileId;
+                throw;
+            }
         }
-        finally
-        {
-            _paperLock.Release();
-        }
+        await _storageService.SavePaperProfilesAsync(remaining, cancellationToken);
+        _paperProfiles.Clear();
+        _paperProfiles.AddRange(remaining);
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     public async Task SaveConfigAsync(AppConfig config, CancellationToken cancellationToken = default)
     {
+        using var lease = await EnterStateAsync(cancellationToken);
+        await _storageService.SaveAppConfigAsync(config, cancellationToken);
         _config = config;
-        await _storageService.SaveAppConfigAsync(_config, cancellationToken);
+        ScheduleNextTick();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task EvaluateSolarStepAsync(CancellationToken cancellationToken = default)
     {
-        if (_config.ActiveMode != AdaptationMode.SolarSchedule)
-        {
-            return;
-        }
+        using var lease = await EnterStateAsync(cancellationToken);
+        await EvaluateSolarStepCoreAsync(cancellationToken);
+    }
 
-        var utcNow = _utcNowProvider();
-
-        if (State == CoordinatorState.ManualOverrideActive)
-        {
-            if (_overrideExpiresAtUtc.HasValue && utcNow >= _overrideExpiresAtUtc.Value)
-            {
-                State = CoordinatorState.EasingBackToSolar;
-                _easeBackStartedAtUtc = utcNow;
-                _easeBackStartBrightness.Clear();
-                foreach (var kvp in _profiles)
-                {
-                    _easeBackStartBrightness[kvp.Key] = kvp.Value.CurrentBrightness;
-                }
-                StateChanged?.Invoke(this, EventArgs.Empty);
-            }
-            else
-            {
-                return;
-            }
-        }
-
-        double easeFactor = 1.0;
-        if (State == CoordinatorState.EasingBackToSolar && _easeBackStartedAtUtc.HasValue)
-        {
-            double elapsed = (utcNow - _easeBackStartedAtUtc.Value).TotalSeconds;
-            if (elapsed >= EaseBackDurationSeconds)
-            {
-                State = CoordinatorState.SolarTracking;
-                _easeBackStartedAtUtc = null;
-                easeFactor = 1.0;
-            }
-            else
-            {
-                easeFactor = SolarScheduleEngine.CosineStep(elapsed / EaseBackDurationSeconds);
-            }
-        }
-
+    private async Task EvaluateSolarStepCoreAsync(CancellationToken cancellationToken)
+    {
+        if (_config.ActiveMode != AdaptationMode.SolarSchedule) return;
         var localNow = _nowProvider();
-        foreach (var (displayId, display) in _displays.ToArray())
+        var utcNow = _utcNowProvider();
+        foreach (var (id, display) in _displays.ToArray())
         {
-            if (!_profiles.TryGetValue(displayId, out var profile))
-            {
-                continue;
-            }
-
-            var target = _solarEngine.Evaluate(
-                localNow,
-                _config.SolarLocation,
-                profile.HardwareDefaultBrightness);
-
-            int nextBrightness = target.TargetBrightness;
-            if (State == CoordinatorState.EasingBackToSolar &&
-                _easeBackStartBrightness.TryGetValue(displayId, out int startBrightness))
-            {
-                nextBrightness = (int)Math.Round(startBrightness + (target.TargetBrightness - startBrightness) * easeFactor);
-            }
-
-            if (_config.ActiveMode != AdaptationMode.SolarSchedule || State == CoordinatorState.ManualOverrideActive) break;
-            profile.CurrentBrightness = Math.Clamp(nextBrightness, 0, 100);
-            await ApplyDisplayStateAsync(display, profile, cancellationToken);
+            var profile = _profiles[id];
+            if (UpdateSolarBrightness(profile, localNow, utcNow))
+                await ApplyDisplayStateAsync(display, profile, cancellationToken);
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private bool UpdateSolarBrightness(DisplayProfile profile, DateTime localNow, DateTime utcNow)
+    {
+        int target = _solarEngine.Evaluate(localNow, _config.SolarLocation, profile.HardwareDefaultBrightness).TargetBrightness;
+        if (_overrides.TryGetValue(profile.DisplayId, out var hold))
+        {
+            double elapsed = (utcNow - hold.ExpiresAtUtc).TotalSeconds;
+            if (elapsed < 0) return false;
+            if (elapsed < EaseBackDurationSeconds)
+            {
+                if (!hold.Easing) _overrides[profile.DisplayId] = hold with { Easing = true };
+                double factor = SolarScheduleEngine.CosineStep(elapsed / EaseBackDurationSeconds);
+                target = (int)Math.Round(hold.Brightness + (target - hold.Brightness) * factor);
+            }
+            else
+            {
+                _overrides.TryRemove(profile.DisplayId, out _);
+            }
+        }
+
+        profile.CurrentBrightness = Math.Clamp(target, 0, 100);
+        return true;
+    }
+
     public int? GetScheduledKelvin(string displayId)
     {
-        if (_config.ActiveMode != AdaptationMode.SolarSchedule || State == CoordinatorState.ManualOverrideActive ||
-            !_profiles.TryGetValue(displayId, out var profile)) return null;
+        if (GetDisplayState(displayId) is CoordinatorState.Manual or CoordinatorState.ManualOverrideActive ||
+            string.IsNullOrEmpty(displayId) || !_profiles.TryGetValue(displayId, out var profile)) return null;
         int kelvin = _solarEngine.Evaluate(_nowProvider(), _config.SolarLocation, profile.HardwareDefaultBrightness).TargetKelvin;
+        if (_overrides.TryGetValue(displayId, out var hold) && hold.Easing)
+        {
+            double t = (_utcNowProvider() - hold.ExpiresAtUtc).TotalSeconds / EaseBackDurationSeconds;
+            kelvin = (int)Math.Round(SolarScheduleEngine.DefaultDayKelvin +
+                (kelvin - SolarScheduleEngine.DefaultDayKelvin) * SolarScheduleEngine.CosineStep(t));
+        }
         return kelvin < SolarScheduleEngine.DefaultDayKelvin ? kelvin : null;
     }
 
@@ -444,11 +460,28 @@ public sealed class AdaptationCoordinator : IDisposable
 
     private void OnBackgroundTick(object? state) => Dispatch(async () =>
     {
-        if (_ticking || _disposed || _config.ActiveMode != AdaptationMode.SolarSchedule) return;
-        _ticking = true;
+        if (_disposed || Interlocked.Exchange(ref _ticking, 1) != 0) return;
         try { await EvaluateSolarStepAsync(); }
-        finally { _ticking = false; }
+        finally
+        {
+            Interlocked.Exchange(ref _ticking, 0);
+            ScheduleNextTick();
+        }
     });
+
+    private void ScheduleNextTick()
+    {
+        if (_disposed || _backgroundTimer is null) return;
+        var delay = Timeout.InfiniteTimeSpan;
+        if (_config.ActiveMode == AdaptationMode.SolarSchedule)
+        {
+            double seconds = 60;
+            foreach (var hold in _overrides.Values)
+                seconds = Math.Min(seconds, hold.Easing ? 5 : Math.Max(1, (hold.ExpiresAtUtc - _utcNowProvider()).TotalSeconds));
+            delay = TimeSpan.FromSeconds(seconds);
+        }
+        _backgroundTimer.Change(delay, Timeout.InfiniteTimeSpan);
+    }
 
     private void OnDisplayTopologyChanged(object? sender, EventArgs e) => Dispatch(async () =>
     {

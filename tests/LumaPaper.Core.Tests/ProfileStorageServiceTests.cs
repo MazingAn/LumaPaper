@@ -143,6 +143,34 @@ public class ProfileStorageServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ExplicitNullsInLegacyFilesKeepValidSettingsAndSkipUnusableProfiles()
+    {
+        Directory.CreateDirectory(_tempDir);
+        await File.WriteAllTextAsync(_service.AppConfigPath, """{"language":"en","solarLocation":null,"hotkeys":null}""");
+        await File.WriteAllTextAsync(_service.DisplayProfilesPath, """[null,{"displayId":null},{"displayId":"one","currentBrightness":42}]""");
+        await File.WriteAllTextAsync(_service.PaperProfilesPath, """{"profiles":null}""");
+        var config = await _service.LoadAppConfigAsync();
+        Assert.Equal("en", config.Language);
+        Assert.NotNull(config.SolarLocation);
+        Assert.NotNull(config.Hotkeys);
+        Assert.Equal(42, Assert.Single(await _service.LoadDisplayProfilesAsync()).CurrentBrightness);
+        Assert.Equal(3, (await _service.LoadPaperProfilesAsync()).Count);
+    }
+
+    [Fact]
+    public async Task FailedAtomicReplaceLeavesPreviousDataAndNoTemporaryFile()
+    {
+        await _service.SaveAppConfigAsync(new AppConfig { Language = "en" });
+        if (!OperatingSystem.IsWindows()) return;
+        using (File.Open(_service.AppConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await Assert.ThrowsAsync<IOException>(() => _service.SaveAppConfigAsync(new AppConfig { Language = "zh" }));
+        }
+        Assert.Equal("en", (await _service.LoadAppConfigAsync()).Language);
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+    }
+
+    [Fact]
     public async Task LoadAppConfigAsync_WhenCorruptJson_ReturnsDefaults()
     {
         Directory.CreateDirectory(_tempDir);

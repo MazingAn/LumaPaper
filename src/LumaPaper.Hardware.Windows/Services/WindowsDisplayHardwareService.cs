@@ -3,7 +3,6 @@ using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Channels;
 using LumaPaper.Core.Engines;
 using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
@@ -12,25 +11,19 @@ using LumaPaper.Hardware.Windows.Native;
 
 namespace LumaPaper.Hardware.Windows.Services;
 
-public sealed record BrightnessRequest(
-    string DisplayId,
-    int BrightnessPercent,
-    TaskCompletionSource<bool> Completion);
-
 public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 {
-    private const int DebounceMs = 50;
     private const uint OutputTechnologyInternal = 0x80000000;
     private const byte VcpLuminance = 0x10;
 
     private readonly IColorCalibrationService _colorService;
+    private readonly bool _ownsColorService;
     private readonly DisplayTopologyWatcher? _topologyWatcher;
     private volatile Dictionary<string, DisplayEntry> _displays = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _preferredVcp = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _softwareBrightness = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly Channel<BrightnessRequest> _brightnessChannel;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Task _workerTask;
+    private readonly BrightnessWriter _writer;
     private bool _disposed;
 
     public event EventHandler? DisplayTopologyChanged;
@@ -39,6 +32,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         IColorCalibrationService? colorService = null,
         DisplayTopologyWatcher? topologyWatcher = null)
     {
+        _ownsColorService = colorService is null;
         _colorService = colorService ?? new WindowsGammaColorService();
         _topologyWatcher = topologyWatcher;
 
@@ -47,13 +41,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
             _topologyWatcher.TopologyChanged += OnTopologyWatcherChanged;
         }
 
-        _brightnessChannel = Channel.CreateUnbounded<BrightnessRequest>(new UnboundedChannelOptions
-        {
-            SingleReader = true,
-            SingleWriter = false
-        });
-
-        _workerTask = Task.Run(() => ProcessBrightnessRequestsAsync(_cts.Token));
+        _writer = new BrightnessWriter(ApplyBrightnessCore);
     }
 
     public Task<IReadOnlyList<DisplayIdentity>> EnumerateDisplaysAsync(CancellationToken cancellationToken = default)
@@ -78,8 +66,9 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                     : null;
 
                 bool isInternal = pathMeta?.OutputTechnology is OutputTechnologyInternal or 6 or 11 or 13;
-                bool ddcSupported = GetDdcBrightness(hMonitor).HasValue;
-                var wmiPanel = isInternal ? FindWmiPanel(pathMeta?.MonitorDevicePath) : null;
+                bool sharedSource = pathMeta?.SharedSource == true;
+                bool ddcSupported = !sharedSource && GetDdcBrightness(hMonitor).HasValue;
+                var wmiPanel = isInternal && !sharedSource ? FindWmiPanel(pathMeta?.MonitorDevicePath) : null;
                 bool isHdrActive = _colorService.IsHdrActive(gdiDeviceName);
 
                 string mfg = edid?.ManufacturerCode ?? "UNK";
@@ -117,7 +106,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                     WmiSupported = wmiPanel is not null
                 };
 
-                entries.Add(new DisplayEntry(hMonitor, identity, portHash, wmiPanel));
+                entries.Add(new DisplayEntry(hMonitor, identity, portHash, wmiPanel, sharedSource));
             }
 
             var newMap = new Dictionary<string, DisplayEntry>(StringComparer.OrdinalIgnoreCase);
@@ -144,14 +133,14 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!_displays.TryGetValue(displayId, out var entry))
+            if (!_displays.TryGetValue(displayId, out var entry) || entry.SharedSource)
             {
                 return null;
             }
 
             if (entry.Identity.DdcSupported)
             {
-                return GetDdcBrightness(entry.HMonitor);
+                return GetDdcBrightness(entry.HMonitor, _preferredVcp.GetValueOrDefault(displayId));
             }
 
             if (entry.Wmi is not null)
@@ -167,20 +156,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        int clamped = Math.Clamp(brightnessPercent, 0, 100);
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        if (cancellationToken.CanBeCanceled)
-        {
-            cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
-        }
-
-        if (!_brightnessChannel.Writer.TryWrite(new BrightnessRequest(displayId, clamped, tcs)))
-        {
-            tcs.TrySetResult(false);
-        }
-
-        return tcs.Task;
+        return _writer.Enqueue(displayId, brightnessPercent, cancellationToken);
     }
 
     public void Dispose()
@@ -197,19 +173,8 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
             _topologyWatcher.TopologyChanged -= OnTopologyWatcherChanged;
         }
 
-        _brightnessChannel.Writer.TryComplete();
-        _cts.Cancel();
-
-        try
-        {
-            _workerTask.Wait(TimeSpan.FromSeconds(1));
-        }
-        catch
-        {
-            // Ignore shutdown exceptions
-        }
-
-        _cts.Dispose();
+        _writer.Dispose();
+        if (_ownsColorService) _colorService.Dispose();
         _displays = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -218,78 +183,17 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         DisplayTopologyChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private async Task ProcessBrightnessRequestsAsync(CancellationToken ct)
-    {
-        var pending = new Dictionary<string, List<BrightnessRequest>>(StringComparer.OrdinalIgnoreCase);
-
-        try
-        {
-            while (await _brightnessChannel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
-            {
-                while (_brightnessChannel.Reader.TryRead(out var req))
-                {
-                    if (!pending.TryGetValue(req.DisplayId, out var list))
-                    {
-                        list = [];
-                        pending[req.DisplayId] = list;
-                    }
-                    list.Add(req);
-                }
-
-                // 50ms debounce window to coalesce rapid slider / hotkey updates
-                await Task.Delay(DebounceMs, ct).ConfigureAwait(false);
-
-                while (_brightnessChannel.Reader.TryRead(out var req))
-                {
-                    if (!pending.TryGetValue(req.DisplayId, out var list))
-                    {
-                        list = [];
-                        pending[req.DisplayId] = list;
-                    }
-                    list.Add(req);
-                }
-
-                foreach (var (displayId, requests) in pending)
-                {
-                    if (requests.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    BrightnessRequest latest = requests[^1];
-                    bool success = ApplyBrightnessCore(displayId, latest.BrightnessPercent);
-
-                    foreach (var r in requests)
-                    {
-                        r.Completion.TrySetResult(success);
-                    }
-                }
-
-                pending.Clear();
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            foreach (var list in pending.Values)
-            {
-                foreach (var r in list)
-                {
-                    r.Completion.TrySetCanceled();
-                }
-            }
-        }
-    }
-
     private bool ApplyBrightnessCore(string displayId, int brightnessPercent)
     {
-        if (!_displays.TryGetValue(displayId, out var entry))
+        if (!_displays.TryGetValue(displayId, out var entry) || entry.SharedSource)
         {
             return false;
         }
 
         if (entry.Identity.DdcSupported)
         {
-            return SetDdcBrightness(entry.HMonitor, brightnessPercent);
+            return SetDdcBrightness(entry.HMonitor, brightnessPercent, _preferredVcp.GetValueOrDefault(displayId),
+                vcp => _preferredVcp[displayId] = vcp);
         }
 
         if (entry.Wmi is not null)
@@ -328,39 +232,12 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
     {
         var map = new Dictionary<string, DisplayPathMetadata>(StringComparer.OrdinalIgnoreCase);
 
-        uint flags = WinConstants.QDC_ONLY_ACTIVE_PATHS;
-        if (User32Interop.GetDisplayConfigBufferSizes(flags, out uint pathCount, out uint modeCount) != 0)
+        if (!DisplayConfiguration.TryRead(out var paths, out var modes)) return map;
+
+        foreach (var path in paths)
         {
-            return map;
-        }
-
-        var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-        var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-
-        if (User32Interop.QueryDisplayConfig(flags, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
-        {
-            return map;
-        }
-
-        for (int i = 0; i < pathCount; i++)
-        {
-            var sourceName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
-            {
-                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
-                {
-                    type = WinConstants.DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
-                    adapterId = paths[i].sourceInfo.adapterId,
-                    id = paths[i].sourceInfo.id
-                }
-            };
-
-            if (User32Interop.DisplayConfigGetDeviceInfo(ref sourceName) != 0)
-            {
-                continue;
-            }
-
-            string gdiName = new string(sourceName.viewGdiDeviceName).TrimEnd('\0');
+            string? gdiName = DisplayConfiguration.SourceName(path);
+            if (string.IsNullOrWhiteSpace(gdiName)) continue;
 
             var targetName = new DISPLAYCONFIG_TARGET_DEVICE_NAME
             {
@@ -368,8 +245,8 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                 {
                     type = WinConstants.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
                     size = (uint)Marshal.SizeOf<DISPLAYCONFIG_TARGET_DEVICE_NAME>(),
-                    adapterId = paths[i].targetInfo.adapterId,
-                    id = paths[i].targetInfo.id
+                    adapterId = path.targetInfo.adapterId,
+                    id = path.targetInfo.id
                 }
             };
 
@@ -383,8 +260,8 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
             }
 
             string? resolution = null;
-            uint sourceIndex = paths[i].sourceInfo.modeInfoIdx;
-            if (sourceIndex < modeCount && modes[sourceIndex].infoType == 1)
+            uint sourceIndex = path.sourceInfo.modeInfoIdx;
+            if (sourceIndex < modes.Length && modes[sourceIndex].infoType == 1)
             {
                 // DISPLAYCONFIG_SOURCE_MODE starts with pixel width and height. Unlike the
                 // HMONITOR rectangle these values are independent of the caller's DPI context.
@@ -395,85 +272,83 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
             }
 
             map[gdiName] = new DisplayPathMetadata(
-                paths[i].targetInfo.outputTechnology,
+                path.targetInfo.outputTechnology,
                 friendlyName,
                 devicePath,
-                resolution);
+                resolution, map.ContainsKey(gdiName));
         }
 
         return map;
     }
 
-    private static T WithPhysicalMonitors<T>(nint hMonitor, T unavailable, Func<PHYSICAL_MONITOR[], T> operation)
+    private static T WithPhysicalMonitors<T>(nint hMonitor, T unavailable, Func<nint, T> operation)
     {
-        if (!Dxva2Interop.GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) || count == 0)
+        if (!Dxva2Interop.GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) || count != 1)
             return unavailable;
 
         var monitors = new PHYSICAL_MONITOR[count];
         if (!Dxva2Interop.GetPhysicalMonitorsFromHMONITOR(hMonitor, count, monitors))
             return unavailable;
 
-        try { return operation(monitors); }
+        // A single HMONITOR cannot address one member of a mirrored physical group.
+        try { return operation(monitors[0].hPhysicalMonitor); }
         finally { Dxva2Interop.DestroyPhysicalMonitors(count, monitors); }
     }
 
-    private static int? GetDdcBrightness(nint hMonitor) =>
-        WithPhysicalMonitors<int?>(hMonitor, null, monitors =>
-        {
-            int? first = null;
-            foreach (var monitor in monitors)
-            {
-                nint handle = monitor.hPhysicalMonitor;
-                // Some monitors reject the capabilities string yet answer luminance reads.
-                if (!TryHighLevelRange(handle, out var range) && !TryVcpRange(handle, out range))
-                    return null;
-                first ??= (int)Math.Round((range.Current - range.Min) * 100.0 / (range.Max - range.Min));
-            }
-            return first;
-        });
+    private static int? GetDdcBrightness(nint hMonitor, bool preferVcp = false) =>
+        WithPhysicalMonitors<int?>(hMonitor, null, handle => ReadDdcBrightness(preferVcp, vcp => ReadRange(handle, vcp)));
 
-    private static bool SetDdcBrightness(nint hMonitor, int percent) =>
-        WithPhysicalMonitors(hMonitor, false, monitors =>
-        {
-            bool allApplied = true;
-            foreach (var monitor in monitors)
-            {
-                nint handle = monitor.hPhysicalMonitor;
-                if (TryHighLevelRange(handle, out var range))
-                {
-                    uint level = range.FromPercent(percent);
-                    if (range.Current == level || (Dxva2Interop.SetMonitorBrightness(handle, level) &&
-                        ConfirmDdcWrite(handle, level, useVcp: false)))
-                        continue;
-                }
-                if (!TryVcpRange(handle, out range))
-                {
-                    allApplied = false;
-                    continue;
-                }
-                uint vcpLevel = range.FromPercent(percent);
-                if (range.Current != vcpLevel && (!Dxva2Interop.SetVCPFeature(handle, VcpLuminance, vcpLevel) ||
-                    !ConfirmDdcWrite(handle, vcpLevel, useVcp: true)))
-                    allApplied = false;
-            }
-            return allApplied;
-        });
+    internal static int? ReadDdcBrightness(bool preferVcp, Func<bool, BrightnessRange?> read) =>
+        (read(preferVcp) ?? read(!preferVcp))?.Percent;
 
-    private static bool ConfirmDdcWrite(nint handle, uint expected, bool useVcp)
+    private static bool SetDdcBrightness(nint hMonitor, int percent, bool preferVcp, Action<bool> verified) =>
+        WithPhysicalMonitors(hMonitor, false, handle => WriteDdcBrightness(percent,
+            useVcp => ReadRange(handle, useVcp),
+            (useVcp, target) => useVcp ? Dxva2Interop.SetVCPFeature(handle, VcpLuminance, target) :
+                                          Dxva2Interop.SetMonitorBrightness(handle, target), preferVcp, verified));
+
+    internal static bool WriteDdcBrightness(int percent, Func<bool, BrightnessRange?> read, Func<bool, uint, bool> write,
+        bool preferVcp = false, Action<bool>? verified = null)
     {
-        // Runs on the hardware worker. Some OSD modes acknowledge writes but keep the old backlight.
-        for (int retry = 0; retry < 2; retry++)
+        bool TryWrite(bool useVcp)
         {
-            Thread.Sleep(retry == 0 ? 50 : 100);
-            bool read = useVcp ? TryVcpRange(handle, out var range) : TryHighLevelRange(handle, out range);
-            if (read && range.Current == expected) return true;
+            if (read(useVcp) is not { } range) return false;
+            uint target = range.FromPercent(percent);
+            return range.Current == target ||
+                   (write(useVcp, target) && ConfirmBrightness(() => read(useVcp)?.Current == target));
+        }
+        bool channel = preferVcp;
+        if (!TryWrite(channel))
+        {
+            channel = !channel;
+            if (!TryWrite(channel)) return false;
+        }
+        // Read future samples through the same channel that verified the change.
+        verified?.Invoke(channel);
+        return true;
+    }
+
+    private static BrightnessRange? ReadRange(nint handle, bool useVcp)
+    {
+        bool valid = useVcp ? TryVcpRange(handle, out var range) : TryHighLevelRange(handle, out range);
+        return valid ? range : null;
+    }
+
+    internal static bool ConfirmBrightness(Func<bool> readTarget)
+    {
+        // Drivers can acknowledge a command before the backlight has changed.
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(50 * attempt);
+            if (readTarget()) return true;
         }
         return false;
     }
 
-    private readonly record struct BrightnessRange(uint Min, uint Current, uint Max)
+    internal readonly record struct BrightnessRange(uint Min, uint Current, uint Max)
     {
         public bool IsValid => Max > Min && Current >= Min && Current <= Max;
+        public int Percent => (int)Math.Round((Current - Min) * 100.0 / (Max - Min));
         public uint FromPercent(int percent) => (uint)Math.Round(Min + (Max - Min) * (percent / 100.0));
     }
 
@@ -559,7 +434,8 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                     input["Timeout"] = 0u;
                     input["Brightness"] = target;
                     using var output = obj.InvokeMethod("WmiSetBrightness", input, null);
-                    return output?["ReturnValue"] is uint code && code == 0;
+                    if (output?["ReturnValue"] is not uint code || code != 0) return false;
+                    return ConfirmBrightness(() => GetWmiBrightness(panel) == target);
                 }
             }
         }
@@ -572,13 +448,20 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         0 => "VGA",
         4 => "DVI",
         5 => "HDMI",
+        6 => "LVDS",
         10 => "DisplayPort",
         11 => "DisplayPort (Embedded)",
+        12 => "UDI",
+        13 => "UDI (Embedded)",
+        15 => "Miracast",
+        16 => "Indirect (Wired)",
+        17 => "Indirect (Virtual)",
+        18 => "DisplayPort (USB Tunnel)",
         0x80000000 => "Internal (eDP/LVDS)",
         _ => "Unknown"
     };
 
-    private sealed record DisplayEntry(nint HMonitor, DisplayIdentity Identity, string PortHash, WmiPanel? Wmi);
+    private sealed record DisplayEntry(nint HMonitor, DisplayIdentity Identity, string PortHash, WmiPanel? Wmi, bool SharedSource);
     private sealed record WmiPanel(string InstanceName, byte[] Levels);
-    private sealed record DisplayPathMetadata(uint OutputTechnology, string FriendlyName, string MonitorDevicePath, string? PixelResolution);
+    private sealed record DisplayPathMetadata(uint OutputTechnology, string FriendlyName, string MonitorDevicePath, string? PixelResolution, bool SharedSource);
 }

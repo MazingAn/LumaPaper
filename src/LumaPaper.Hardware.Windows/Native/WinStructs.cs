@@ -171,6 +171,16 @@ internal struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
     public readonly bool AdvancedColorForceDisabled => (value & 0x8) != 0;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2
+{
+    public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+    public uint value;
+    public int colorEncoding;
+    public uint bitsPerColorChannel;
+    public int activeColorMode;
+}
+
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 internal struct WNDCLASSEX
 {

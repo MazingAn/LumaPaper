@@ -1,152 +1,181 @@
-using System.Collections.Concurrent;
-using System.Runtime.InteropServices;
 using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 using LumaPaper.Hardware.Windows.Native;
 
 namespace LumaPaper.Hardware.Windows.Services;
 
+internal sealed record GammaOutput(string? TargetPath, bool? HdrActive);
+
 public sealed class WindowsGammaColorService : IColorCalibrationService
 {
-    private readonly ConcurrentDictionary<string, GammaRamp> _nativeSnapshots = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, GammaRamp> _applied = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record AppliedRamp(string TargetPath, GammaRamp Original, GammaRamp LastReadback);
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, AppliedRamp> _applied = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<string, GammaOutput> _getOutput;
+    private readonly Func<string, GammaRamp?> _read;
+    private readonly Func<string, GammaRamp, bool> _write;
     private bool _disposed;
 
-    public unsafe bool IsHdrActive(string gdiDeviceName)
+    public WindowsGammaColorService() : this(QueryOutput, CaptureGammaRampFromDc, SetGammaRampToDc) { }
+
+    internal WindowsGammaColorService(Func<string, GammaOutput> getOutput, Func<string, GammaRamp?> read,
+        Func<string, GammaRamp, bool> write)
     {
-        if (string.IsNullOrWhiteSpace(gdiDeviceName))
+        _getOutput = getOutput;
+        _read = read;
+        _write = write;
+    }
+
+    public bool IsHdrActive(string gdiDeviceName) =>
+        !string.IsNullOrWhiteSpace(gdiDeviceName) && _getOutput(gdiDeviceName).HdrActive == true;
+
+    private static unsafe GammaOutput QueryOutput(string device)
+    {
+        if (!DisplayConfiguration.TryRead(out var paths, out _)) return new(null, null);
+
+        string? targetPath = null;
+        bool? hdr = false;
+        int targets = 0;
+        foreach (var path in paths)
         {
-            return false;
-        }
-
-        uint flags = WinConstants.QDC_ONLY_ACTIVE_PATHS;
-        if (User32Interop.GetDisplayConfigBufferSizes(flags, out uint pathCount, out uint modeCount) != 0)
-        {
-            return false;
-        }
-
-        var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-        var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-
-        if (User32Interop.QueryDisplayConfig(flags, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < pathCount; i++)
-        {
-            var sourceName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
-            {
-                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
-                {
-                    type = WinConstants.DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
-                    adapterId = paths[i].sourceInfo.adapterId,
-                    id = paths[i].sourceInfo.id
-                }
-            };
-
-            if (User32Interop.DisplayConfigGetDeviceInfo(ref sourceName) != 0)
-            {
+            if (!string.Equals(DisplayConfiguration.SourceName(path), device, StringComparison.OrdinalIgnoreCase))
                 continue;
-            }
-
-            string viewName = new string(sourceName.viewGdiDeviceName).TrimEnd('\0');
-            if (!string.Equals(viewName, gdiDeviceName, StringComparison.OrdinalIgnoreCase))
+            targets++;
+            var target = path.targetInfo;
+            var name = new DISPLAYCONFIG_TARGET_DEVICE_NAME
             {
-                continue;
-            }
-
-            var advColor = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
-            {
-                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
-                {
-                    type = WinConstants.DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(),
-                    adapterId = paths[i].targetInfo.adapterId,
-                    id = paths[i].targetInfo.id
-                }
+                header = DisplayConfiguration.Header<DISPLAYCONFIG_TARGET_DEVICE_NAME>(2, target.adapterId, target.id)
             };
+            if (User32Interop.DisplayConfigGetDeviceInfo(ref name) == 0)
+                targetPath = new string(name.monitorDevicePath);
 
-            if (User32Interop.DisplayConfigGetDeviceInfo(ref advColor) == 0)
+            var modern = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2
             {
-                return advColor.AdvancedColorEnabled;
+                header = DisplayConfiguration.Header<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2>(15, target.adapterId, target.id)
+            };
+            bool? targetHdr;
+            if (User32Interop.DisplayConfigGetDeviceInfo(ref modern) == 0)
+                targetHdr = modern.activeColorMode == 2;
+            else
+            {
+                var legacy = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
+                {
+                    header = DisplayConfiguration.Header<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(9, target.adapterId, target.id)
+                };
+                targetHdr = User32Interop.DisplayConfigGetDeviceInfo(ref legacy) == 0 ? legacy.AdvancedColorEnabled : null;
             }
+            hdr = hdr | targetHdr;
         }
-
-        return false;
+        // A GDI ramp acts on the entire source. A cloned output cannot be calibrated independently.
+        return new(targets == 1 && !string.IsNullOrWhiteSpace(targetPath) ? targetPath : null, targets > 0 ? hdr : null);
     }
 
     public GammaRamp? GetNativeSnapshot(string gdiDeviceName)
     {
-        if (string.IsNullOrWhiteSpace(gdiDeviceName))
+        if (string.IsNullOrWhiteSpace(gdiDeviceName)) return null;
+        lock (_gate)
         {
-            return null;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_applied.TryGetValue(gdiDeviceName, out var state) &&
+                string.Equals(state.TargetPath, _getOutput(gdiDeviceName).TargetPath, StringComparison.OrdinalIgnoreCase))
+                return Copy(state.Original);
+            return _read(gdiDeviceName);
         }
-
-        if (_nativeSnapshots.TryGetValue(gdiDeviceName, out var existing))
-        {
-            return existing;
-        }
-
-        var captured = CaptureGammaRampFromDc(gdiDeviceName);
-        if (captured is not null)
-        {
-            _nativeSnapshots.TryAdd(gdiDeviceName, captured);
-        }
-
-        return captured;
     }
 
     public bool ApplyGammaRamp(string gdiDeviceName, GammaRamp ramp)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        if (string.IsNullOrWhiteSpace(gdiDeviceName))
+        if (string.IsNullOrWhiteSpace(gdiDeviceName)) return false;
+        lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var output = _getOutput(gdiDeviceName);
+            if (output.HdrActive != false || output.TargetPath is null) return false;
+            var before = _read(gdiDeviceName);
+            if (before is null) return false;
+
+            // Rebase after an external color-management change or reuse of DISPLAYn by a new panel.
+            _applied.TryGetValue(gdiDeviceName, out var previous);
+            if (previous is not null && (!string.Equals(previous.TargetPath, output.TargetPath, StringComparison.OrdinalIgnoreCase) ||
+                                         !Matches(before, previous.LastReadback, 0)))
+            {
+                _applied.Remove(gdiDeviceName);
+                previous = null;
+            }
+            if (Matches(before, ramp, 0)) return true;
+
+            bool accepted = _write(gdiDeviceName, ramp);
+            var after = _read(gdiDeviceName);
+            var original = previous?.Original ?? before;
+            if (accepted && Matches(after, ramp) && !Matches(after, before, 0))
+            {
+                _applied[gdiDeviceName] = new(output.TargetPath, original, after!);
+                return true;
+            }
+            if (after is not null && Matches(after, before, 0))
+                return accepted && Matches(before, ramp);
+
+            // A driver can change part of a table and still fail verification. Undo this attempt.
+            if (_getOutput(gdiDeviceName) == output)
+            {
+                _write(gdiDeviceName, before);
+                var restored = _read(gdiDeviceName);
+                if (restored is not null && !Matches(restored, before, 0))
+                    _applied[gdiDeviceName] = new(output.TargetPath, original, restored);
+            }
             return false;
         }
-
-        // Capture native snapshot before first modification
-        if (GetNativeSnapshot(gdiDeviceName) is null || !SetGammaRampToDc(gdiDeviceName, ramp))
-            return false;
-        // Some drivers return success but silently reject the table. Allow 8-bit DAC rounding.
-        if (!Matches(CaptureGammaRampFromDc(gdiDeviceName), ramp)) return false;
-        _applied[gdiDeviceName] = ramp;
-        return true;
     }
 
     public bool ResetToNative(string gdiDeviceName)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        if (string.IsNullOrWhiteSpace(gdiDeviceName))
+        if (string.IsNullOrWhiteSpace(gdiDeviceName)) return false;
+        lock (_gate)
         {
-            return false;
-        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_applied.TryGetValue(gdiDeviceName, out var state)) return true;
 
-        if (!_applied.ContainsKey(gdiDeviceName)) return true;
-        if (!_nativeSnapshots.TryGetValue(gdiDeviceName, out var original) ||
-            !SetGammaRampToDc(gdiDeviceName, original) || !Matches(CaptureGammaRampFromDc(gdiDeviceName), original))
-            return false;
-        _applied.Remove(gdiDeviceName);
-        return true;
+            var output = _getOutput(gdiDeviceName);
+            if (output.TargetPath is null || output.HdrActive != false) return false;
+            if (string.Equals(output.TargetPath, state.TargetPath, StringComparison.OrdinalIgnoreCase))
+            {
+                var current = _read(gdiDeviceName);
+                if (current is null) return false;
+                if (Matches(current, state.LastReadback, 0))
+                {
+                    _write(gdiDeviceName, state.Original);
+                    var restored = _read(gdiDeviceName);
+                    if (!Matches(restored, state.Original, 0))
+                    {
+                        if (restored is not null) _applied[gdiDeviceName] = state with { LastReadback = restored };
+                        return false;
+                    }
+                }
+            }
+            // Another display or color manager owns this source now.
+            _applied.Remove(gdiDeviceName);
+            return true;
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            if (_disposed) return;
+            foreach (var device in _applied.Keys.ToArray()) ResetToNative(device);
+            _disposed = true;
         }
+    }
 
-        foreach (var (device, lastRamp) in _applied.ToArray())
-        {
-            if (!IsHdrActive(device) && Matches(CaptureGammaRampFromDc(device), lastRamp))
-                ResetToNative(device);
-        }
-        _disposed = true;
-        _nativeSnapshots.Clear();
+    private static GammaRamp Copy(GammaRamp source)
+    {
+        var result = new GammaRamp();
+        source.Red.CopyTo(result.Red, 0);
+        source.Green.CopyTo(result.Green, 0);
+        source.Blue.CopyTo(result.Blue, 0);
+        return result;
     }
 
     private static unsafe GammaRamp? CaptureGammaRampFromDc(string gdiDeviceName)
@@ -207,14 +236,14 @@ public sealed class WindowsGammaColorService : IColorCalibrationService
         }
     }
 
-    private static bool Matches(GammaRamp? actual, GammaRamp expected)
+    private static bool Matches(GammaRamp? actual, GammaRamp expected, int tolerance = 257)
     {
         if (actual is null) return false;
         for (int i = 0; i < GammaRamp.EntryCount; i++)
         {
-            if (Math.Abs(actual.Red[i] - expected.Red[i]) > 257 ||
-                Math.Abs(actual.Green[i] - expected.Green[i]) > 257 ||
-                Math.Abs(actual.Blue[i] - expected.Blue[i]) > 257)
+            if (Math.Abs(actual.Red[i] - expected.Red[i]) > tolerance ||
+                Math.Abs(actual.Green[i] - expected.Green[i]) > tolerance ||
+                Math.Abs(actual.Blue[i] - expected.Blue[i]) > tolerance)
                 return false;
         }
         return true;

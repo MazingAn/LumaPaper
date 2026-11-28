@@ -28,7 +28,18 @@ public sealed class ProfileStorageService : IProfileStorageService
 
     public async Task<AppConfig> LoadAppConfigAsync(CancellationToken cancellationToken = default)
     {
-        return await ReadJsonAsync(AppConfigPath, () => new AppConfig(), cancellationToken);
+        var config = await ReadJsonAsync(AppConfigPath, () => new AppConfig(), cancellationToken);
+        config.SolarLocation ??= new SolarCoordinates();
+        if (config.SolarLocation.Latitude is < -90 or > 90 || config.SolarLocation.Longitude is < -180 or > 180)
+            config.SolarLocation.UseAutomaticCoordinates = false;
+        config.Hotkeys ??= new HotkeyConfig();
+        var defaultKeys = new HotkeyConfig();
+        config.Hotkeys.BrightnessUp ??= defaultKeys.BrightnessUp;
+        config.Hotkeys.BrightnessDown ??= defaultKeys.BrightnessDown;
+        config.Hotkeys.TogglePaperWhite ??= defaultKeys.TogglePaperWhite;
+        config.Hotkeys.ResetDefault ??= defaultKeys.ResetDefault;
+        config.OverrideCooldownMinutes = Math.Clamp(config.OverrideCooldownMinutes, 1, 1440);
+        return config;
     }
 
     public Task SaveAppConfigAsync(AppConfig config, CancellationToken cancellationToken = default)
@@ -39,6 +50,13 @@ public sealed class ProfileStorageService : IProfileStorageService
     public async Task<IReadOnlyList<DisplayProfile>> LoadDisplayProfilesAsync(CancellationToken cancellationToken = default)
     {
         var list = await ReadJsonAsync(DisplayProfilesPath, () => new List<DisplayProfile>(), cancellationToken);
+        list.RemoveAll(p => string.IsNullOrWhiteSpace(p?.DisplayId));
+        foreach (var profile in list)
+        {
+            profile.CurrentBrightness = Math.Clamp(profile.CurrentBrightness, 0, 100);
+            profile.HardwareDefaultBrightness = Math.Clamp(profile.HardwareDefaultBrightness, 0, 100);
+            profile.UserOffset = Math.Clamp(profile.UserOffset, -profile.HardwareDefaultBrightness, 100 - profile.HardwareDefaultBrightness);
+        }
         return list;
     }
 
@@ -50,7 +68,12 @@ public sealed class ProfileStorageService : IProfileStorageService
     public async Task<IReadOnlyList<PaperWhiteProfile>> LoadPaperProfilesAsync(CancellationToken cancellationToken = default)
     {
         var catalog = await ReadJsonAsync(PaperProfilesPath, () => new PaperWhiteProfileCatalog(), cancellationToken);
-        return catalog.Profiles.Count > 0 ? catalog.Profiles : PaperWhiteProfileCatalog.CreateDefaults();
+        var profiles = PaperWhiteProfileCatalog.CreateDefaults();
+        var ids = profiles.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var profile in catalog.Profiles ?? [])
+            if (!string.IsNullOrWhiteSpace(profile?.Id) && !string.IsNullOrWhiteSpace(profile.Name) && ids.Add(profile.Id))
+                profiles.Add(profile);
+        return profiles;
     }
 
     public Task SavePaperProfilesAsync(IEnumerable<PaperWhiteProfile> profiles, CancellationToken cancellationToken = default)
@@ -64,18 +87,14 @@ public sealed class ProfileStorageService : IProfileStorageService
 
     private async Task<T> ReadJsonAsync<T>(string path, Func<T> defaultFactory, CancellationToken cancellationToken)
     {
-        if (!File.Exists(path))
-        {
-            return defaultFactory();
-        }
-
         try
         {
-            await using var stream = File.OpenRead(path);
+            // Allow a concurrent atomic save to replace this path while we finish reading the old file.
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             var result = await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, cancellationToken);
             return result ?? defaultFactory();
         }
-        catch (Exception error) when (error is JsonException or IOException)
+        catch (Exception error) when (error is JsonException or FileNotFoundException or DirectoryNotFoundException)
         {
             return defaultFactory();
         }
@@ -85,10 +104,10 @@ public sealed class ProfileStorageService : IProfileStorageService
     {
         byte[] snapshot = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
         await _writeLock.WaitAsync(cancellationToken);
+        string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
             Directory.CreateDirectory(_baseDirectory);
-            string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
 
             await using (var stream = File.Create(tempPath))
             {
@@ -96,18 +115,19 @@ public sealed class ProfileStorageService : IProfileStorageService
                 await stream.FlushAsync(cancellationToken);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (File.Exists(path))
-            {
                 File.Replace(tempPath, path, destinationBackupFileName: null);
-            }
             else
-            {
                 File.Move(tempPath, path, overwrite: true);
-            }
         }
         finally
         {
-            _writeLock.Release();
+            try
+            {
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+            finally { _writeLock.Release(); }
         }
     }
 }

@@ -3,168 +3,72 @@ using LumaPaper.Hardware.Windows.Native;
 
 namespace LumaPaper.Hardware.Windows.Services;
 
-/// <summary>
-/// Listens for WM_DISPLAYCHANGE and WM_POWERBROADCAST (resume events) using a hidden top-level window,
-/// then fires TopologyChanged after a 1500ms settle delay to give the OS time to stabilize after
-/// a monitor hotplug or power resume.
-/// </summary>
 public sealed class DisplayTopologyWatcher : IDisposable
 {
-    private const string WindowClassName = "LumaPaper_TopologyWatcher";
+    private readonly object _gate = new();
+    private readonly NativeMessageWindow _window;
+    private readonly nint _deviceNotification;
+    private readonly Timer _timer;
+    private bool _disposed;
     private const int SettleDelayMs = 1500;
 
-    private readonly WndProcDelegate _wndProc;
-    private nint _hWnd;
-    private Thread? _messageThread;
-    private volatile bool _running;
-    private bool _disposed;
-    private readonly ManualResetEventSlim _windowReady = new(false);
-    private CancellationTokenSource? _settleCts;
-
+    internal static readonly Guid MonitorInterface = new("e6f07b5f-ee97-4a90-b076-33f57bf4eaa7");
+    internal nint WindowHandle => _window.Handle;
     public event EventHandler? TopologyChanged;
 
     public DisplayTopologyWatcher()
     {
-        _wndProc = WndProc;
-        StartMessageLoop();
+        _timer = new Timer(_ => TopologyChanged?.Invoke(this, EventArgs.Empty));
+        _window = new("LumaPaper-TopologyWnd", 0, WindowProc);
+        if (WindowHandle == 0) return;
+        var filter = new MonitorBroadcast
+        {
+            Size = (uint)Marshal.SizeOf<MonitorBroadcast>(), DeviceType = 5, ClassGuid = MonitorInterface
+        };
+        _deviceNotification = RegisterDeviceNotification(WindowHandle, ref filter, 0);
+    }
+
+    private nint? WindowProc(nint hwnd, uint msg, nuint wParam, nint lParam)
+    {
+        bool monitorChanged = false;
+        if (msg == 0x0219 && wParam is 0x8000 or 0x8004 && lParam != 0) // WM_DEVICECHANGE: arrival/removal
+        {
+            if (Marshal.ReadInt32(lParam) >= Marshal.SizeOf<MonitorBroadcast>() && Marshal.ReadInt32(lParam, 4) == 5)
+                monitorChanged = Marshal.PtrToStructure<MonitorBroadcast>(lParam).ClassGuid == MonitorInterface;
+        }
+        bool resumed = msg == WinConstants.WM_POWERBROADCAST && wParam is
+            WinConstants.PBT_APMRESUMESUSPEND or WinConstants.PBT_APMRESUMEAUTOMATIC;
+        if (!monitorChanged && !resumed && msg != WinConstants.WM_DISPLAYCHANGE) return null;
+        lock (_gate)
+        {
+            if (!_disposed) _timer.Change(SettleDelayMs, Timeout.Infinite);
+        }
+        return resumed || monitorChanged ? 1 : 0;
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            if (_disposed) return;
+            _disposed = true;
+            _timer.Dispose();
         }
-
-        _disposed = true;
-        _running = false;
-        _settleCts?.Cancel();
-
-        if (_hWnd != IntPtr.Zero)
-        {
-            User32Interop.PostMessage(_hWnd, WinConstants.WM_DESTROY, 0, 0);
-        }
-
-        _messageThread?.Join(TimeSpan.FromSeconds(2));
-        _windowReady.Dispose();
-        _settleCts?.Dispose();
+        if (_deviceNotification != 0) UnregisterDeviceNotification(_deviceNotification);
+        _window.Dispose();
     }
 
-    private void StartMessageLoop()
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct MonitorBroadcast
     {
-        _running = true;
-
-        _messageThread = new Thread(MessageLoopThreadProc)
-        {
-            IsBackground = true,
-            Name = "LumaPaper-TopologyWnd"
-        };
-        _messageThread.SetApartmentState(ApartmentState.STA);
-        _messageThread.Start();
-
-        _windowReady.Wait(TimeSpan.FromSeconds(2));
+        public uint Size;
+        public uint DeviceType;
+        public uint Reserved;
+        public Guid ClassGuid;
+        public char Name;
     }
-
-    private void MessageLoopThreadProc()
-    {
-        nint hInstance = User32Interop.GetModuleHandle(null);
-
-        var wndClass = new WNDCLASSEX
-        {
-            cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
-            hInstance = hInstance,
-            lpszClassName = WindowClassName
-        };
-
-        User32Interop.RegisterClassEx(ref wndClass);
-
-        _hWnd = User32Interop.CreateWindowEx(
-            dwExStyle: 0,
-            lpClassName: WindowClassName,
-            lpWindowName: "LumaPaper Topology Watcher",
-            dwStyle: 0,
-            x: 0, y: 0, nWidth: 0, nHeight: 0,
-            hWndParent: IntPtr.Zero,
-            hMenu: IntPtr.Zero,
-            hInstance: hInstance,
-            lpParam: IntPtr.Zero);
-
-        _windowReady.Set();
-
-        if (_hWnd == IntPtr.Zero)
-        {
-            User32Interop.UnregisterClass(WindowClassName, hInstance);
-            return;
-        }
-
-        while (_running)
-        {
-            int ret = User32Interop.GetMessage(out MSG msg, _hWnd, 0, 0);
-            if (ret == 0 || ret == -1)
-            {
-                break;
-            }
-
-            User32Interop.TranslateMessage(ref msg);
-            User32Interop.DispatchMessage(ref msg);
-        }
-
-        if (_hWnd != IntPtr.Zero)
-        {
-            User32Interop.DestroyWindow(_hWnd);
-            _hWnd = IntPtr.Zero;
-        }
-
-        User32Interop.UnregisterClass(WindowClassName, hInstance);
-    }
-
-    private nint WndProc(nint hwnd, uint msg, nuint wParam, nint lParam)
-    {
-        if (msg == WinConstants.WM_DISPLAYCHANGE)
-        {
-            ScheduleTopologyRefresh();
-            return IntPtr.Zero;
-        }
-
-        if (msg == WinConstants.WM_POWERBROADCAST)
-        {
-            int eventCode = (int)wParam;
-            if (eventCode == WinConstants.PBT_APMRESUMESUSPEND ||
-                eventCode == WinConstants.PBT_APMRESUMEAUTOMATIC)
-            {
-                ScheduleTopologyRefresh();
-            }
-
-            return IntPtr.Zero;
-        }
-
-        if (msg == WinConstants.WM_DESTROY)
-        {
-            _running = false;
-            User32Interop.PostQuitMessage(0);
-            return IntPtr.Zero;
-        }
-
-        return User32Interop.DefWindowProc(hwnd, msg, wParam, lParam);
-    }
-
-    private void ScheduleTopologyRefresh()
-    {
-        // Cancel any pending settle timer and start fresh to coalesce rapid events
-        var oldCts = _settleCts;
-        _settleCts = new CancellationTokenSource();
-        oldCts?.Cancel();
-        oldCts?.Dispose();
-
-        var token = _settleCts.Token;
-
-        _ = Task.Delay(SettleDelayMs, token).ContinueWith(t =>
-        {
-            if (t.IsCompletedSuccessfully && !_disposed)
-            {
-                TopologyChanged?.Invoke(this, EventArgs.Empty);
-            }
-        }, TaskScheduler.Default);
-    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint RegisterDeviceNotification(nint recipient, ref MonitorBroadcast filter, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterDeviceNotification(nint registration);
 }

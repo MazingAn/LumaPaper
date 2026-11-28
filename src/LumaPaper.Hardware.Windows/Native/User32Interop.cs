@@ -50,6 +50,12 @@ internal static partial class User32Interop
     public static extern int DisplayConfigGetDeviceInfo(
         ref DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO requestPacket);
 
+    [DllImport(DllName)]
+    public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 requestPacket);
+
+    [DllImport(DllName, CharSet = CharSet.Unicode)]
+    public static extern nint SendMessage(nint hWnd, uint msg, nuint wParam, nint lParam);
+
     [DllImport(DllName, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool RegisterHotKey(

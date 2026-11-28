@@ -25,46 +25,18 @@ public static class EdidParser
 
     /// <summary>
     /// Reads and parses EDID from HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY for a given monitor device path.
-    /// Falls back to enumerating all display entries if no exact device path match is found.
+    /// Reads only the named instance so an unplugged unit of the same model cannot supply its serial number.
     /// </summary>
     public static EdidInfo? TryReadForDevicePath(string? monitorDevicePath)
     {
-        var (targetHardwareId, targetInstanceId) = ExtractDeviceIdsFromPath(monitorDevicePath);
+        var (hardwareId, instanceId) = ExtractDeviceIdsFromPath(monitorDevicePath);
+        if (string.IsNullOrEmpty(hardwareId) || string.IsNullOrEmpty(instanceId)) return null;
 
         try
         {
-            using var displayRoot = Registry.LocalMachine.OpenSubKey(DisplayEnumKeyPath);
-            if (displayRoot is null)
-            {
-                return null;
-            }
-
-            if (!string.IsNullOrEmpty(targetHardwareId))
-            {
-                using var hwKey = displayRoot.OpenSubKey(targetHardwareId);
-                if (hwKey is not null)
-                {
-                    if (!string.IsNullOrEmpty(targetInstanceId))
-                    {
-                        using var instKey = hwKey.OpenSubKey(targetInstanceId);
-                        var info = TryReadInstanceKey(instKey, $"{targetHardwareId}\\{targetInstanceId}");
-                        if (info is not null)
-                        {
-                            return info;
-                        }
-                    }
-
-                    foreach (string instName in hwKey.GetSubKeyNames())
-                    {
-                        using var instKey = hwKey.OpenSubKey(instName);
-                        var info = TryReadInstanceKey(instKey, $"{targetHardwareId}\\{instName}");
-                        if (info is not null)
-                        {
-                            return info;
-                        }
-                    }
-                }
-            }
+            string deviceKey = $@"{hardwareId}\{instanceId}";
+            using var instance = Registry.LocalMachine.OpenSubKey($@"{DisplayEnumKeyPath}\{deviceKey}");
+            return TryReadInstanceKey(instance, deviceKey);
         }
         catch
         {
@@ -121,7 +93,7 @@ public static class EdidParser
     /// </summary>
     public static EdidInfo? Parse(ReadOnlySpan<byte> edid, string? registryDeviceKey = null)
     {
-        if (edid.Length < 128)
+        if (edid.Length < 128 || !HasValidChecksum(edid[..128]))
         {
             return null;
         }
@@ -184,7 +156,8 @@ public static class EdidParser
                 break;
             }
 
-            ParseExtensionBlock(edid.Slice(extOffset, 128), ref isHdrCapable, ref maxLuminanceNits);
+            var block = edid.Slice(extOffset, 128);
+            if (HasValidChecksum(block)) ParseExtensionBlock(block, ref isHdrCapable, ref maxLuminanceNits);
         }
 
         return new EdidInfo
@@ -201,6 +174,13 @@ public static class EdidParser
             MaxLuminanceNits = maxLuminanceNits,
             RegistryDeviceKey = registryDeviceKey
         };
+    }
+
+    private static bool HasValidChecksum(ReadOnlySpan<byte> block)
+    {
+        int sum = 0;
+        foreach (byte value in block) sum += value;
+        return (sum & 0xff) == 0;
     }
 
     private static EdidInfo? TryReadInstanceKey(RegistryKey? instKey, string deviceKeyLabel)
