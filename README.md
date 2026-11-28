@@ -1,0 +1,70 @@
+# LumaPaper
+
+LumaPaper is a Windows tray app for adjusting the brightness and white point of individual displays. It works without a light sensor or camera. Use the tray panel for a quick adjustment, follow a sunrise and sunset schedule, or match the screen to a sheet of paper under your desk lamp. The interface is available in English and Simplified Chinese.
+
+<img src="docs/images/tray-panel-en.png" width="320" alt="English tray panel showing a test display at 70 percent brightness, four presets and the paper white controls">
+
+## Install and run
+
+1. Download the **x64 setup EXE** for an Intel or AMD PC, or the **ARM64 setup EXE** for Windows on Arm. If an earlier portable copy is running, right-click its tray icon and choose **Exit**. [Download a release](https://github.com/MazingAn/LumaPaper/releases/latest)
+2. Run the installer. It installs LumaPaper for your Windows account and starts it in the notification area each time you sign in. Use **Settings → Apps → Startup** in Windows to change this later.
+3. Open **LumaPaper** from Start or click its tray icon. The language button in the upper-right corner switches between English and Simplified Chinese.
+
+To update, run the newer installer. To remove the app, use **Settings → Apps → Installed apps**. Your display profiles stay in your account. For a portable setup, download the ZIP, extract the entire archive into a folder, and run `LumaPaper.App.exe`. The ZIP includes the runtimes. Running it directly leaves Windows startup registration alone.
+
+## Adjust a display
+
+| Task | Steps |
+| --- | --- |
+| Set brightness | Select a display at the top of the tray panel. Drag the slider, use the **−** and **+** buttons, or choose a preset. Night, Paper reading, Indoor and Bright set the target to 15%, 40%, 65% and 90%. |
+| Match a sheet of paper | Put the paper beside the selected screen in the light you normally use. Choose **Calibrate to Paper**, adjust warmth and relative luminance, then select **Save and apply**. **Cancel** discards the edits. |
+| Schedule a change | Open **Hardware inspector** from the panel menu. Choose **Sun schedule** under **Light source & fallback**. Set sunrise, sunset and how long a manual change should hold under **Comfort & timing**. |
+| Check how brightness is applied | In **Hardware inspector**, select the display and check its control method. External monitors can use DDC/CI. Supported built-in panels can use Windows WMI. If a hardware write fails verification, LumaPaper can dim an SDR display through its graphics driver. |
+
+Paper matching is a visual adjustment. The target luminance is relative, and the default brightness marker is an estimate based on the display's capabilities. While HDR is active, Windows retains control of the color ramp.
+
+### Keyboard shortcuts
+
+Shortcuts act on the display selected in the tray panel.
+
+| Shortcut | Action |
+| --- | --- |
+| `Win + Alt + ↑` | Raise brightness by 5 percentage points |
+| `Win + Alt + ↓` | Lower brightness by 5 percentage points |
+| `Win + Alt + P` | Toggle the saved paper-white adjustment |
+| `Win + Alt + R` | Return brightness to the display's baseline |
+
+If a shortcut is already in use, check the shortcut status in the inspector's **Settings** section. The same controls are available in the tray panel.
+
+## Build and test
+
+Use Windows with a .NET SDK that can build .NET 8 projects. The desktop app uses WinUI 3 and the Windows App SDK. Run these commands in PowerShell from the repository root.
+
+```powershell
+dotnet build LumaPaper.sln -c Release -p:Platform=x64
+dotnet test LumaPaper.sln -c Release -p:Platform=x64 --no-build
+```
+
+To produce the same self-contained directory layout as a release archive, publish the app project. For an ARM64 build, change both `win-x64` and `x64` to `win-arm64` and `ARM64`, respectively.
+
+```powershell
+dotnet publish src/LumaPaper.App/LumaPaper.App.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o artifacts/windows-x64
+```
+
+With Inno Setup 7 installed, the following command publishes both architectures and builds their per-user installers in `release\`.
+
+```powershell
+.\installer\Build-Installers.ps1
+```
+
+The core project owns the scheduler and per-display profiles. The Windows hardware project talks to the display and graphics drivers. The app project contains the tray panel, calibration window, inspector and localization.
+
+## Settings and hardware checks
+
+LumaPaper stores settings under `%APPDATA%\LumaPaper`. To back them up, exit the app and copy `AppConfig.json`, `DisplayProfile.json` and `PaperWhiteProfile.json` when present.
+
+If a monitor reports success but the backlight does not change, check whether DDC/CI is enabled in the monitor's own menu, then check the control method in the inspector. Software dimming changes pixel output while the physical backlight stays at its current setting.
+
+If a portable copy closes unexpectedly from a deeply nested folder, use a short extraction path such as `C:\LumaPaper` or use the installer's default folder. We observed the same binaries run successfully from a short path. [Related WinUI resource-loading issue](https://github.com/microsoft/microsoft-ui-xaml/issues/9902)
+
+This release was checked on Windows 11 x64 with an ASUS PA348CGV on HDMI. Independent two-display behavior was exercised with simulated displays in the actual WinUI windows. The ARM64 build was cross-compiled and its native binaries were checked. Physical Windows on Arm, HDR and laptop backlight hardware still need device testing.

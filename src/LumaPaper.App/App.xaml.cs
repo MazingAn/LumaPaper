@@ -25,6 +25,7 @@ public sealed partial class App : Application
     private RegisteredWaitHandle? _activation;
     private string? _calibrationTarget;
     private bool _exiting;
+    private Task _languageChange = Task.CompletedTask;
 
     public App()
     {
@@ -52,11 +53,11 @@ public sealed partial class App : Application
         _coordinator.StateChanged += OnStateChanged;
         _coordinator.DisplaysUpdated += OnStateChanged;
         CreatePanel();
-        _tray = new TrayIconManager(ToggleFlyout, () => ShowCalibration(), ShowInspector, ExitApplication);
+        _tray = new TrayIconManager(ToggleFlyout, ShowFlyout, () => ShowCalibration(), ShowInspector, ExitApplication);
         _tray.Initialize();
         _activation = ThreadPool.RegisterWaitForSingleObject(Program.Activation!,
             (_, _) => _queue.TryEnqueue(ShowFlyout), null, Timeout.Infinite, false);
-        ShowFlyout();
+        if (!Program.LaunchedAtStartup) ShowFlyout();
     }
 
     private void CreatePanel()
@@ -92,10 +93,15 @@ public sealed partial class App : Application
 
     private void ShowCalibration(string? displayId = null)
     {
-        _calibrationTarget = displayId ?? _flyout?.ViewModel.SelectedDisplay?.DisplayId;
+        if (_exiting) return;
+        string? target = displayId ?? _flyout?.ViewModel.SelectedDisplay?.DisplayId;
         _calibration ??= new PaperCalibrationDialog(new PaperCalibrationViewModel(_coordinator));
         Localize(_calibration);
-        _calibration.ViewModel.LoadProfiles(_calibrationTarget);
+        if (_calibration.PendingSave.IsCompleted && (!_calibration.AppWindow.IsVisible || _calibrationTarget != target))
+        {
+            _calibrationTarget = target;
+            _calibration.ViewModel.LoadProfiles(target);
+        }
         if (_calibrationTarget != null && _coordinator.Displays.TryGetValue(_calibrationTarget, out var display))
             NativeWindowHelper.CenterOnDisplay(_calibration, display.GdiDeviceName);
         _calibration.AppWindow.Show();
@@ -104,6 +110,7 @@ public sealed partial class App : Application
 
     private void ShowInspector()
     {
+        if (_exiting) return;
         _inspector ??= new HardwareInspectorWindow(new HardwareInspectorViewModel(
             _coordinator, _services.GetRequiredService<IColorCalibrationService>()), ShowCalibration);
         Localize(_inspector);
@@ -114,41 +121,90 @@ public sealed partial class App : Application
 
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
-        // Rebuild after the originating button click completes.
-        _queue.TryEnqueue(async () =>
+        _queue.TryEnqueue(() =>
+        {
+            if (!_exiting)
+                _languageChange = RefreshLanguageAsync(_languageChange, sender);
+        });
+    }
+
+    private async Task RefreshLanguageAsync(Task previous, object? origin)
+    {
+        await previous;
+        if (_exiting) return;
+        await FinishWindowOperationsAsync();
+        if (_exiting) return;
+        var oldPanel = _flyout!;
+        bool showInspector = _inspector?.AppWindow.IsVisible == true;
+        bool showCalibration = _calibration?.AppWindow.IsVisible == true;
+        var inspectorModel = _inspector?.ViewModel;
+        var inspectorSection = _inspector?.ActiveSection;
+        var calibrationModel = _calibration?.ViewModel;
+        var inspectorId = inspectorModel?.SelectedDisplay?.DisplayId;
+
+        oldPanel.ViewModel.SyncFromCoordinator();
+        _flyout = new TrayFlyoutWindow(oldPanel.ViewModel);
+        Localize(_flyout);
+        CloseSecondaryWindows();
+        oldPanel.AllowClose = true;
+        oldPanel.Close();
+        _tray!.RefreshLanguage();
+        if (inspectorModel != null)
+        {
+            _inspector = new HardwareInspectorWindow(inspectorModel, ShowCalibration);
+            Localize(_inspector);
+            inspectorModel.RefreshTelemetry();
+            _inspector.RestoreSelection(inspectorSection, inspectorId);
+            if (showInspector) _inspector.AppWindow.Show();
+        }
+        if (calibrationModel != null)
+        {
+            calibrationModel.RefreshLanguage();
+            _calibration = new PaperCalibrationDialog(calibrationModel);
+            Localize(_calibration);
+            if (showCalibration)
+            {
+                if (_calibrationTarget != null && _coordinator.Displays.TryGetValue(_calibrationTarget, out var display))
+                    NativeWindowHelper.CenterOnDisplay(_calibration, display.GdiDeviceName);
+                _calibration.AppWindow.Show();
+            }
+        }
+        if (origin is HardwareInspectorWindow && showInspector) NativeWindowHelper.BringToForeground(_inspector!);
+        else ShowFlyout();
+
+        _coordinator.Config.Language = UiLanguage.Tag;
+        try { await _coordinator.SaveConfigAsync(_coordinator.Config); }
+        catch (Exception ex)
         {
             if (_exiting) return;
-            _coordinator.Config.Language = UiLanguage.Tag;
-            var oldPanel = _flyout!;
-            string? displayId = oldPanel.ViewModel.SelectedDisplay?.DisplayId;
-            bool inspectorVisible = _inspector?.AppWindow.IsVisible == true;
-            bool calibrationVisible = _calibration?.AppWindow.IsVisible == true;
-            var inspectorSection = _inspector?.ActiveSection;
-            var inspectorDisplayId = _inspector?.ViewModel.SelectedDisplay?.DisplayId;
-            var previousTarget = _calibrationTarget;
-            CreatePanel();
-            if (_flyout!.ViewModel.Displays.FirstOrDefault(d => d.DisplayId == displayId) is { } selected)
-                _flyout.ViewModel.SelectedDisplay = selected;
-            CloseSecondaryWindows();
-            oldPanel.ViewModel.Dispose();
-            oldPanel.AllowClose = true;
-            oldPanel.Close();
-            _tray!.RefreshLanguage();
-            if (inspectorVisible)
+            var root = (origin is HardwareInspectorWindow ? _inspector?.Content : _flyout.Content)?.XamlRoot;
+            if (root is not null)
             {
-                ShowInspector();
-                if (inspectorSection != null) _inspector!.RestoreSelection(inspectorSection, inspectorDisplayId);
+                var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
+                {
+                    XamlRoot = root, Title = UiLanguage.T("未能保存语言设置", "Could not save the language setting"),
+                    Content = ex.Message, CloseButtonText = UiLanguage.T("关闭", "Close")
+                };
+                _ = dialog.ShowAsync();
             }
-            if (calibrationVisible) ShowCalibration(previousTarget);
-            if (!inspectorVisible && !calibrationVisible) ShowFlyout();
-            await _coordinator.SaveConfigAsync(_coordinator.Config);
-        });
+        }
     }
 
     private void OnStateChanged(object? sender, EventArgs e)
     {
-        if (_inspector?.AppWindow.IsVisible == true) _inspector.ViewModel.RefreshTelemetry();
+        if (!_queue.HasThreadAccess) { _queue.TryEnqueue(RefreshInspector); return; }
+        RefreshInspector();
     }
+
+    private void RefreshInspector()
+    {
+        if (!_exiting && _inspector?.AppWindow.IsVisible == true) _inspector.ViewModel.RefreshTelemetry();
+    }
+
+    private Task FinishWindowOperationsAsync() => Task.WhenAll(
+        _flyout?.ViewModel.FinishPendingChangesAsync() ?? Task.CompletedTask,
+        _calibration?.PendingSave ?? Task.CompletedTask,
+        _inspector?.ViewModel.FinishPendingChangesAsync() ?? Task.CompletedTask);
 
     private void OnHotkey(object? sender, HotkeyAction action)
     {
@@ -188,7 +244,10 @@ public sealed partial class App : Application
     {
         if (_exiting) return;
         _exiting = true;
-        if (_flyout != null) await _flyout.ViewModel.FinishBrightnessChangesAsync();
+        _flyout?.AppWindow.Hide();
+        _calibration?.AppWindow.Hide();
+        _inspector?.AppWindow.Hide();
+        await Task.WhenAll(FinishWindowOperationsAsync(), _languageChange);
         _activation?.Unregister(null);
         UiLanguage.Changed -= OnLanguageChanged;
         _coordinator.StateChanged -= OnStateChanged;

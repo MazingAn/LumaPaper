@@ -10,6 +10,7 @@ namespace LumaPaper.App.Helpers;
 public sealed class TrayIconManager : IDisposable
 {
     private readonly Action _toggleFlyout;
+    private readonly Action _showFlyout;
     private readonly Action _openCalibration;
     private readonly Action _openHardwareInspector;
     private readonly Action _exitApplication;
@@ -19,11 +20,13 @@ public sealed class TrayIconManager : IDisposable
 
     public TrayIconManager(
         Action toggleFlyout,
+        Action showFlyout,
         Action openCalibration,
         Action openHardwareInspector,
         Action exitApplication)
     {
         _toggleFlyout = toggleFlyout;
+        _showFlyout = showFlyout;
         _openCalibration = openCalibration;
         _openHardwareInspector = openHardwareInspector;
         _exitApplication = exitApplication;
@@ -67,7 +70,7 @@ public sealed class TrayIconManager : IDisposable
         var contextMenu = new MenuFlyout();
 
         var openFlyoutItem = new MenuFlyoutItem { Text = UiLanguage.T("打开 LumaPaper", "Open LumaPaper") };
-        openFlyoutItem.Click += (_, _) => _toggleFlyout();
+        openFlyoutItem.Click += (_, _) => _showFlyout();
 
         var calibrationItem = new MenuFlyoutItem { Text = UiLanguage.T("白纸校准", "Paper white calibration") };
         calibrationItem.Click += (_, _) => _openCalibration();

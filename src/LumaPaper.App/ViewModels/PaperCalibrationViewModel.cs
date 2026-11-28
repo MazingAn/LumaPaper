@@ -61,8 +61,29 @@ public partial class PaperCalibrationViewModel : ObservableObject
         var modeWhite = new CalibrationPreset(null, UiLanguage.T("退出纸白", "Turn off paper white"), UiLanguage.T("当前模式", "Mode white"));
         Presets.Add(modeWhite);
         RefreshDisplayState();
-        var activeId = displayId is not null && _coordinator.Profiles.TryGetValue(displayId, out var p) ? p.ActivePaperProfileId : null;
+        var activeId = displayId is not null && _coordinator.Profiles.TryGetValue(displayId, out var p) && p.PaperWhiteEnabled ? p.ActivePaperProfileId : null;
         SelectedPreset = Presets.FirstOrDefault(item => item.Profile?.Id == activeId) ?? modeWhite;
+    }
+
+    public void RefreshLanguage()
+    {
+        var selectedId = SelectedPreset?.Profile?.Id;
+        var name = ProfileName;
+        var kelvin = Kelvin;
+        var luminance = LuminancePercent;
+        var deleted = _pendingDeletions.ToArray();
+        LoadProfiles(_displayId);
+        foreach (string id in deleted)
+        {
+            var choice = Presets.FirstOrDefault(p => p.Profile?.Id == id);
+            if (choice is null) continue;
+            _pendingDeletions.Add(id);
+            Presets.Remove(choice);
+        }
+        SelectedPreset = Presets.FirstOrDefault(p => p.Profile?.Id == selectedId) ?? Presets.Last();
+        Kelvin = kelvin;
+        LuminancePercent = luminance;
+        ProfileName = name;
     }
 
     public void TrackDisplay(bool track)

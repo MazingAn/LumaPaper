@@ -64,6 +64,10 @@ public partial class HardwareInspectorViewModel : ObservableObject
     public bool IsSolarMode => _coordinator.Config.ActiveMode == AdaptationMode.SolarSchedule;
     public bool IsManualMode => !IsSolarMode;
 
+    public Task FinishPendingChangesAsync() => Task.WhenAll(ApplyOffsetCommand.ExecutionTask ?? Task.CompletedTask,
+        SelectModeCommand.ExecutionTask ?? Task.CompletedTask, RefreshCommand.ExecutionTask ?? Task.CompletedTask,
+        SaveScheduleCommand.ExecutionTask ?? Task.CompletedTask);
+
     [ObservableProperty] private TimeSpan _sunrise;
     [ObservableProperty] private TimeSpan _sunset;
     [ObservableProperty] private double _cooldownMinutes;

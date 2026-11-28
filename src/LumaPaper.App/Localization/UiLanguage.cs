@@ -20,10 +20,10 @@ public static class UiLanguage
         CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(Tag);
     }
 
-    public static void Toggle()
+    public static void Toggle(object? origin = null)
     {
         Initialize(IsChinese ? "en-US" : "zh-CN");
-        Changed?.Invoke(null, EventArgs.Empty);
+        Changed?.Invoke(origin, EventArgs.Empty);
     }
 
     public static string PaperProfileName(PaperWhiteProfile profile) => profile.IsBuiltIn ? profile.Id switch

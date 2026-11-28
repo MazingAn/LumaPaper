@@ -54,7 +54,7 @@ public sealed partial class TrayFlyoutWindow : Window
     {
         LanguageButton.IsEnabled = false;
         await ViewModel.FinishBrightnessChangesAsync();
-        UiLanguage.Toggle();
+        UiLanguage.Toggle(this);
     }
 
     private void OnBrightnessSliderValueChanged(object sender, RangeBaseValueChangedEventArgs e)

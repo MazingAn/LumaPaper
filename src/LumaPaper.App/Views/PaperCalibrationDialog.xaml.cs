@@ -13,13 +13,14 @@ public sealed partial class PaperCalibrationDialog : Window
     public PaperCalibrationViewModel ViewModel { get; }
     public bool AllowClose { get; set; }
     private bool _saving;
+    public Task PendingSave { get; private set; } = Task.CompletedTask;
     private readonly string _title = UiLanguage.T("纸白参考校准", "White Paper Reference Calibration");
 
     public PaperCalibrationDialog(PaperCalibrationViewModel viewModel)
     {
         ViewModel = viewModel;
         InitializeComponent();
-        NativeWindowHelper.ConfigureStandardWindow(this, 700, 550, _title);
+        NativeWindowHelper.ConfigureStandardWindow(this, 700, 550, WindowTitle);
         if (AppWindowTitleBar.IsCustomizationSupported())
         {
             var bar = AppWindow.TitleBar;
@@ -48,10 +49,12 @@ public sealed partial class PaperCalibrationDialog : Window
         };
     }
 
+    private string WindowTitle => string.IsNullOrEmpty(ViewModel.MonitorName) ? _title : $"{_title} · {ViewModel.MonitorName}";
+
     private void OnEditorChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ViewModel.MonitorName))
-            AppWindow.Title = string.IsNullOrEmpty(ViewModel.MonitorName) ? _title : $"{_title} · {ViewModel.MonitorName}";
+            AppWindow.Title = WindowTitle;
     }
 
     private void OnCancel(object sender, RoutedEventArgs e)
@@ -60,9 +63,13 @@ public sealed partial class PaperCalibrationDialog : Window
     }
     private void OnDelete(object sender, RoutedEventArgs e) => ViewModel.StageDeletion();
 
-    private async void OnSave(object sender, RoutedEventArgs e)
+    private void OnSave(object sender, RoutedEventArgs e)
     {
-        if (_saving) return;
+        if (!_saving) PendingSave = SaveAndCloseAsync();
+    }
+
+    private async Task SaveAndCloseAsync()
+    {
         _saving = true;
         EditorScroll.IsEnabled = false;
         try

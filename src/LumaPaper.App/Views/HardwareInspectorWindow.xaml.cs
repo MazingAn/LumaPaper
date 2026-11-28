@@ -73,7 +73,7 @@ public sealed partial class HardwareInspectorWindow : Window
         ShowPage(item);
     }
 
-    private void OnToggleLanguage(object sender, RoutedEventArgs e) => UiLanguage.Toggle();
+    private void OnToggleLanguage(object sender, RoutedEventArgs e) => UiLanguage.Toggle(this);
 
     private void ShowPage(NavigationViewItem item)
     {

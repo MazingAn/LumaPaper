@@ -104,6 +104,9 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public Task FinishBrightnessChangesAsync() => _brightnessWrites;
 
+    public Task FinishPendingChangesAsync() => Task.WhenAll(_brightnessWrites,
+        TogglePaperWhiteCommand.ExecutionTask ?? Task.CompletedTask, ToggleModeCommand.ExecutionTask ?? Task.CompletedTask);
+
     [RelayCommand]
     private void StepDown() => SetBrightness(BrightnessPercent - 5);
 
@@ -229,7 +232,7 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
             ModeStatusText = !HasDisplay ? T("等待连接显示器", "Waiting for a display")
                 : failed ? T("显示器设置未能应用", "Display settings could not be applied")
                 : !CanAdjustBrightness ? T("HDR 下无法软件调光", "Software dimming unavailable in HDR")
-                : _coordinator.State switch
+                : _coordinator.GetDisplayState(id) switch
                 {
                     CoordinatorState.SolarTracking => T("日照模式", "Solar schedule"),
                     CoordinatorState.ManualOverrideActive => T("日照模式 · 手动覆盖", "Solar schedule · manual override"),
