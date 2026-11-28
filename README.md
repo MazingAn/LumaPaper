@@ -1,6 +1,8 @@
 # LumaPaper
 
-LumaPaper is a Windows tray app for adjusting the brightness and white point of individual displays. It works without a light sensor or camera. Use the tray panel for a quick adjustment, follow a sunrise and sunset schedule, or match the screen to a sheet of paper under your desk lamp. The interface is available in English and Simplified Chinese.
+Hold a printout beside your monitor under a warm desk lamp. Even with the brightness turned down, the same page on screen can look blue beside the paper. LumaPaper lets you use the sheet as a reference, adjust the screen until the two whites look close, and save that setting for the next evening. [Watch the 30-second comparison](docs/media/same-page.mp4).
+
+LumaPaper runs in the Windows tray and adjusts each display individually. It also supports a sunrise and sunset schedule and works without a light sensor or camera. The interface is available in English and Simplified Chinese.
 
 <img src="docs/images/tray-panel-en.png" width="320" alt="English tray panel showing a test display at 70 percent brightness, four presets and the paper white controls">
 
