@@ -19,22 +19,24 @@ To update, right-click the tray icon, choose **Exit**, and run the newer install
 | Set brightness | Select a display at the top of the tray panel. Drag the slider, use the **−** and **+** buttons, or choose a preset. Night, Paper reading, Indoor and Bright set the target to 15%, 40%, 65% and 90%. |
 | Match a sheet of paper | Put the paper beside the selected screen in the light you normally use. Choose **Calibrate to Paper**, adjust warmth and relative luminance, then select **Save and apply**. **Cancel** discards the edits. |
 | Schedule a change | Open **Hardware inspector** from the panel menu. Choose **Sun schedule** under **Light source & fallback**. Set sunrise, sunset and how long a manual change should hold under **Comfort & timing**. |
-| Check how brightness is applied | In **Hardware inspector**, select the display and check its control method. External monitors can use DDC/CI. Supported built-in panels can use Windows WMI. If a hardware write fails verification, LumaPaper can dim an SDR display through its graphics driver. |
+| Check how brightness is applied | In **Hardware inspector**, select the display and check its control method. External monitors can use DDC/CI. Supported built-in panels can use Windows WMI. If a hardware write fails verification, LumaPaper can use software dimming on SDR displays. |
 
 Paper matching is a visual adjustment. The target luminance is relative, and the default brightness marker is an estimate based on the display's capabilities. While HDR is active, Windows retains control of the color ramp.
 
+Some drivers reject a color ramp that combines a warm white point with deep dimming. On an independent SDR display, LumaPaper can apply the white point through the graphics driver and supply the remaining dimming through a click-through black layer on that display. It removes the layer when the driver can apply the full adjustment or when you exit the app. The monitor's physical backlight can stay at its previous setting.
+
 ### Keyboard shortcuts
 
-Shortcuts act on the display selected in the tray panel.
+Shortcuts act on the display selected in the tray panel. **Hardware inspector → Settings → Global shortcuts** shows the actual combination registered for each action on your PC.
 
-| Shortcut | Action |
-| --- | --- |
-| `Win + Alt + ↑` | Raise brightness by 5 percentage points |
-| `Win + Alt + ↓` | Lower brightness by 5 percentage points |
-| `Win + Alt + P` | Toggle the saved paper-white adjustment |
-| `Win + Alt + R` | Return brightness to the display's baseline |
+| Action | Preferred shortcut | First alternate | Second alternate |
+| --- | --- | --- | --- |
+| Raise brightness by 5 percentage points | Win + Alt + ↑ | Ctrl + Alt + Shift + ↑ | Ctrl + Alt + Shift + F6 |
+| Lower brightness by 5 percentage points | Win + Alt + ↓ | Ctrl + Alt + Shift + ↓ | Ctrl + Alt + Shift + F7 |
+| Toggle the saved paper-white adjustment | Win + Alt + P | Ctrl + Alt + Shift + P | Ctrl + Alt + Shift + F8 |
+| Return brightness to the display's baseline | Win + Alt + R | Ctrl + Alt + Shift + R | Ctrl + Alt + Shift + F9 |
 
-If a shortcut is already in use, check the shortcut status in the inspector's **Settings** section. The same controls are available in the tray panel.
+At startup, LumaPaper tries each row from left to right. If Windows declines every combination for an action, Settings marks that action as unregistered. You can still use its control in the tray panel.
 
 ## Build and test
 
@@ -95,6 +97,18 @@ $tray = Get-Process -Name LumaPaper.App
 py -3 scripts/measure_memory.py $tray.Id --scenario tray-idle --seconds 60 --output tray-idle.json
 ```
 
-The Release build passed 83 automated tests, including ordered IPC writes, cancellation, reconnecting the UI, and hotkey delivery. Separate WinUI checks exercised language switching, pending brightness updates and reopening windows during shutdown. The installed x64 app also passed physical mouse checks on the Explorer notification icon and its menu.
+The 0.1.3 Release build passed 93 automated tests. They cover interrupted and ordered settings changes, per-action shortcut registration and release, dimming-layer cleanup, and restoring the original calibration. A bilingual WinUI test checked that each action's displayed shortcut matched the host's registration.
 
-On the test PC, Windows could not register all the default shortcuts in either release. The tray panel's buttons remained available. With the PA348CGV at a 20% target and the saved paper-white profile active, hardware brightness stayed at 50% and the graphics driver rejected the requested color ramp in both releases. At a 90% target in 0.1.2, graphics-driver readback confirmed both neutral dimming and the saved paper-white adjustment. The inspector reports when a requested change fails verification.
+### Low-brightness and shortcut checks in 0.1.3
+
+We tested the installed x64 release on the PA348CGV using the saved 4900 K paper profile at a luminance scale of 0.73. We sampled known desktop color patches and read all three channels of the graphics driver's lookup table. The values below give the resulting digital output for a white patch on a 0–255 scale.
+
+| Setting | Red | Green | Blue |
+| --- | ---: | ---: | ---: |
+| 20% brightness, paper white off | 51 | 51 | 51 |
+| 20% brightness, paper white on | 37 | 33 | 29 |
+| 90% brightness, paper white on | 168 | 148 | 133 |
+
+In an earlier run, the output differed from the requested state. We could not reproduce that discrepancy in the subsequent tests. Two consecutive repeat runs checked the host state before and after each sample and produced the values above. The same 20% paper output persisted across a solar update after a fresh sign-in launch. The monitor's own backlight remained at 50/100. At 20% with paper white on, mouse hit-testing reached the underlying test window and the tray host used about 29 MiB with the UI closed. Exiting restored the original lookup table, desktop sample values and backlight reading.
+
+All four first-alternate shortcuts registered successfully on this PC. Using the Windows keyboard input system, we raised the selected display from 20% to 25%, lowered it back to 20%, toggled paper white and restored the 54% baseline. We verified each change against the desktop samples and driver lookup table.
