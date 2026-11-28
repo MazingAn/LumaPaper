@@ -82,7 +82,9 @@ try {
         $staged = Join-Path $OutputDirectory ('.' + $setup.Name + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
         try {
             [IO.File]::Copy($setup.FullName, $staged)
-            if ([IO.File]::Exists($target)) { [IO.File]::Replace($staged, $target, $null) }
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::Replace($staged, $target, [System.Management.Automation.Language.NullString]::Value)
+            }
             else { [IO.File]::Move($staged, $target) }
         } finally { if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) } }
         Get-Item -LiteralPath $target

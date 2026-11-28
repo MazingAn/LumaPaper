@@ -51,7 +51,7 @@ To produce the same self-contained directory layout as a release archive, publis
 dotnet publish src/LumaPaper.App/LumaPaper.App.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o artifacts/windows-x64
 ```
 
-With Inno Setup 7 installed, the following command publishes both architectures and builds their per-user installers in `release\`.
+With Inno Setup 7 installed, the following command publishes both architectures and builds their per-user installers in the `release` directory.
 
 ```powershell
 .\installer\Build-Installers.ps1
@@ -68,3 +68,5 @@ If a monitor reports success but the backlight does not change, check whether DD
 If a portable copy closes unexpectedly from a deeply nested folder, use a short extraction path such as `C:\LumaPaper` or use the installer's default folder. We observed the same binaries run successfully from a short path. [Related WinUI resource-loading issue](https://github.com/microsoft/microsoft-ui-xaml/issues/9902)
 
 This release was checked on Windows 11 x64 with an ASUS PA348CGV on HDMI. Independent two-display behavior was exercised with simulated displays in the actual WinUI windows. The ARM64 build was cross-compiled and its native binaries were checked. Physical Windows on Arm, HDR and laptop backlight hardware still need device testing.
+
+All 78 automated tests passed in Release configuration. A separate WinUI run verified that a second login launch stays hidden and a manual launch reopens the existing instance. In that isolated run, ten seconds after hiding all three windows, the process used 177 MiB of working set. The original 45 MB target remains unmet.
