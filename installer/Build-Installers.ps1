@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'src/LumaPaper.App/LumaPaper.App.csproj'
+$trayProject = Join-Path $repo 'src/LumaPaper.Tray/LumaPaper.Tray.csproj'
 $version = ([xml](Get-Content -Raw -LiteralPath $project)).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Unsupported application version: $version" }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo 'release' }
@@ -54,20 +55,24 @@ try {
             $payload = Join-Path $work $package
             $platform = if ($arch -eq 'x64') { 'x64' } else { 'ARM64' }
             $artifacts = Join-Path $work "build-$arch"
-            & dotnet publish $project -c Release -r "win-$arch" "-p:Platform=$platform" --self-contained true --artifacts-path $artifacts -o $payload --nologo -v:q
-            if ($LASTEXITCODE) { throw "dotnet publish failed for $arch (exit $LASTEXITCODE)." }
+            foreach ($targetProject in $project, $trayProject) {
+                & dotnet publish $targetProject -c Release -r "win-$arch" "-p:Platform=$platform" --self-contained true --artifacts-path $artifacts -o $payload --nologo -v:q
+                if ($LASTEXITCODE) { throw "dotnet publish failed for $targetProject ($arch, exit $LASTEXITCODE)." }
+            }
+            Get-ChildItem -LiteralPath $payload -File -Filter '*.pdb' | Remove-Item
         }
-        foreach ($file in 'LumaPaper.App.exe', 'LumaPaper.App.dll', 'LumaPaper.App.deps.json',
-                'LumaPaper.App.runtimeconfig.json', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll', 'Microsoft.UI.Xaml.dll', 'resources.pri') {
+        foreach ($file in 'LumaPaper.App.exe', 'LumaPaper.UI.exe', 'LumaPaper.UI.dll', 'LumaPaper.UI.deps.json',
+                'LumaPaper.UI.runtimeconfig.json', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll', 'Microsoft.UI.Xaml.dll', 'resources.pri') {
             if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) { throw "Missing $file in $payload" }
         }
-        $runtime = Get-Content -LiteralPath (Join-Path $payload 'LumaPaper.App.runtimeconfig.json') -Raw | ConvertFrom-Json
+        $runtime = Get-Content -LiteralPath (Join-Path $payload 'LumaPaper.UI.runtimeconfig.json') -Raw | ConvertFrom-Json
         if ('Microsoft.NETCore.App' -notin @($runtime.runtimeOptions.includedFrameworks.name)) {
             throw "The payload must include the self-contained .NET runtime: $payload"
         }
         $machine = if ($arch -eq 'x64') { 0x8664 } else { 0xaa64 }
         $app = Get-Item -LiteralPath (Join-Path $payload 'LumaPaper.App.exe')
         Assert-NativeMachine $app.FullName $machine
+        Assert-NativeMachine (Join-Path $payload 'LumaPaper.UI.exe') $machine
         Assert-NativeMachine (Join-Path $payload 'coreclr.dll') $machine
         if (($app.VersionInfo.ProductVersion -split '\+')[0] -ne $version) {
             throw "Application version $($app.VersionInfo.ProductVersion) in $payload does not match $version."

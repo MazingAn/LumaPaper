@@ -4,6 +4,7 @@ namespace LumaPaper.Core.Models;
 
 public sealed class PaperWhiteProfile
 {
+    internal PaperWhiteProfile Copy() => (PaperWhiteProfile)MemberwiseClone();
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
     public string Name { get; set; } = "Custom Profile";
     public int Kelvin { get; set; } = 4800;

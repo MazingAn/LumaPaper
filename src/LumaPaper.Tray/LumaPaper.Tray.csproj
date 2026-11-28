@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LumaPaper.App</AssemblyName>
+    <RootNamespace>LumaPaper.Tray</RootNamespace>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Platforms>x64;ARM64</Platforms>
+    <Version>0.1.2</Version>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <RuntimeFrameworkVersion>8.0.34</RuntimeFrameworkVersion>
+    <ApplicationManifest>../LumaPaper.App/app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/Tray.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler">
+      <ILCompilerPackVersion Condition="'%(TargetFramework)' == 'net8.0' and $([MSBuild]::VersionLessThan('%(ILCompilerPackVersion)', '8.0.34'))">8.0.34</ILCompilerPackVersion>
+    </KnownILCompilerPack>
+    <ProjectReference Include="../LumaPaper.Hardware.Windows/LumaPaper.Hardware.Windows.csproj" />
+  </ItemGroup>
+</Project>

@@ -2,6 +2,7 @@ namespace LumaPaper.Core.Models;
 
 public sealed class SolarCoordinates
 {
+    internal SolarCoordinates Copy() => (SolarCoordinates)MemberwiseClone();
     public bool UseAutomaticCoordinates { get; set; }
     public double Latitude { get; set; } = 37.7749;
     public double Longitude { get; set; } = -122.4194;

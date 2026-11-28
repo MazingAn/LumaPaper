@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using LumaPaper.App.Localization;
 using LumaPaper.Core.Engines;
+using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -14,7 +15,7 @@ public sealed record CalibrationPreset(PaperWhiteProfile? Profile, string Name, 
 
 public partial class PaperCalibrationViewModel : ObservableObject
 {
-    private readonly AdaptationCoordinator _coordinator;
+    private readonly IAdaptationSession _coordinator;
     private readonly HashSet<string> _pendingDeletions = [];
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
     private string? _displayId;
@@ -44,7 +45,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
     private bool UsesModeWhite => SelectedPreset?.Profile is null && Kelvin == ModeSliderKelvin &&
                                   LuminancePercent == 100 && string.IsNullOrWhiteSpace(ProfileName);
 
-    public PaperCalibrationViewModel(AdaptationCoordinator coordinator) => _coordinator = coordinator;
+    public PaperCalibrationViewModel(IAdaptationSession coordinator) => _coordinator = coordinator;
 
     public void LoadProfiles(string? displayId)
     {
@@ -221,8 +222,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
     public async Task<bool> SaveAsync()
     {
         var displayId = _displayId;
-        if (displayId is null || !_coordinator.Displays.ContainsKey(displayId) ||
-            !_coordinator.Profiles.TryGetValue(displayId, out var settings))
+        if (displayId is null || !_coordinator.Displays.ContainsKey(displayId))
         {
             Status = UiLanguage.T("所选显示器已断开连接。", "The selected display is disconnected.");
             HasDisplay = false;
@@ -247,7 +247,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
         }
 
         await _coordinator.SetPaperWhiteAsync(displayId, !useModeWhite, selected?.Id);
-        if (!_coordinator.Displays.ContainsKey(displayId))
+        if (!_coordinator.Displays.ContainsKey(displayId) || !_coordinator.Profiles.TryGetValue(displayId, out var settings))
         {
             Status = UiLanguage.T("所选显示器已断开连接。", "The selected display is disconnected.");
             HasDisplay = false;

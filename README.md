@@ -10,7 +10,7 @@ LumaPaper is a Windows tray app for adjusting the brightness and white point of 
 2. Run the installer. It installs LumaPaper for your Windows account and starts it in the notification area each time you sign in. Use **Settings → Apps → Startup** in Windows to change this later.
 3. Open **LumaPaper** from Start or click its tray icon. The language button in the upper-right corner switches between English and Simplified Chinese.
 
-To update, run the newer installer. To remove the app, use **Settings → Apps → Installed apps**. Your display profiles stay in your account. For a portable setup, download the ZIP, extract the entire archive into a folder, and run `LumaPaper.App.exe`. The ZIP includes the runtimes. Running it directly leaves Windows startup registration alone.
+To update, right-click the tray icon, choose **Exit**, and run the newer installer. To remove the app, use **Settings → Apps → Installed apps**. Your display profiles stay in your account. For a portable setup, download the ZIP, extract the entire archive into a folder, and run `LumaPaper.App.exe`. The ZIP includes the runtimes. Running it directly leaves Windows startup registration alone.
 
 ## Adjust a display
 
@@ -38,17 +38,18 @@ If a shortcut is already in use, check the shortcut status in the inspector's **
 
 ## Build and test
 
-Use Windows with a .NET SDK that can build .NET 8 projects. The desktop app uses WinUI 3 and the Windows App SDK. Run these commands in PowerShell from the repository root.
+Use Windows with a .NET SDK that can build .NET 8 projects. To publish the Native AOT tray host, install the Visual Studio **Desktop development with C++** workload and Windows SDK, including the ARM64 build tools for an ARM64 release. Run these commands in PowerShell from the repository root.
 
 ```powershell
 dotnet build LumaPaper.sln -c Release -p:Platform=x64
 dotnet test LumaPaper.sln -c Release -p:Platform=x64 --no-build
 ```
 
-To produce the same self-contained directory layout as a release archive, publish the app project. For an ARM64 build, change both `win-x64` and `x64` to `win-arm64` and `ARM64`, respectively.
+To produce a portable build, publish the UI and tray host to the same empty directory. For an ARM64 build, change both `win-x64` and `x64` to `win-arm64` and `ARM64`, respectively.
 
 ```powershell
 dotnet publish src/LumaPaper.App/LumaPaper.App.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o artifacts/windows-x64
+dotnet publish src/LumaPaper.Tray/LumaPaper.Tray.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o artifacts/windows-x64
 ```
 
 With Inno Setup 7 installed, the following command publishes both architectures and builds their per-user installers in the `release` directory.
@@ -57,7 +58,7 @@ With Inno Setup 7 installed, the following command publishes both architectures 
 .\installer\Build-Installers.ps1
 ```
 
-The core project owns the scheduler and per-display profiles. The Windows hardware project talks to the display and graphics drivers. The app project contains the tray panel, calibration window, inspector and localization.
+The tray host (`LumaPaper.App.exe`) owns the notification icon, global shortcuts, scheduler, profiles and connection to the display drivers. It starts the WinUI process (`LumaPaper.UI.exe`) when you open a window. Closing the last window finishes pending changes and exits the UI process. Screen settings and scheduled adjustments continue to work from the tray.
 
 ## Settings and hardware checks
 

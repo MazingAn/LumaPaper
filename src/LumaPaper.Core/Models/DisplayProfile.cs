@@ -4,6 +4,7 @@ namespace LumaPaper.Core.Models;
 
 public sealed class DisplayProfile
 {
+    internal DisplayProfile Copy() => (DisplayProfile)MemberwiseClone();
     [JsonPropertyName("$schema")]
     public string Schema { get; set; } = "https://json.lumapaper.dev/v0.1/display-profile.schema.json";
 

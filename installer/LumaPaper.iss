@@ -48,6 +48,14 @@ chinesesimplified.StartupWriteFailed=Windows 无法更新 LumaPaper 的登录启
 [Tasks]
 Name: "startup"; Description: "{cm:StartOnLogin}"
 
+[InstallDelete]
+Type: files; Name: "{app}\LumaPaper.App.dll"
+Type: files; Name: "{app}\LumaPaper.App.deps.json"
+Type: files; Name: "{app}\LumaPaper.App.runtimeconfig.json"
+Type: files; Name: "{app}\LumaPaper.App.pdb"
+Type: files; Name: "{app}\H.NotifyIcon.dll"
+Type: files; Name: "{app}\H.NotifyIcon.WinUI.dll"
+
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

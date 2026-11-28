@@ -34,8 +34,7 @@ public sealed record DisplayTelemetry
 
 public partial class HardwareInspectorViewModel : ObservableObject
 {
-    private readonly AdaptationCoordinator _coordinator;
-    private readonly IColorCalibrationService _colorService;
+    private readonly IAdaptationSession _coordinator;
     private string? _offsetDisplayId;
     private int _lastOffset;
     private bool _updatingDisplays;
@@ -79,10 +78,9 @@ public partial class HardwareInspectorViewModel : ObservableObject
         ? T("默认快捷键已注册", "Default shortcuts registered")
         : T("部分或全部快捷键未能注册", "Some or all shortcuts could not be registered");
 
-    public HardwareInspectorViewModel(AdaptationCoordinator coordinator, IColorCalibrationService colorService)
+    public HardwareInspectorViewModel(IAdaptationSession coordinator)
     {
         _coordinator = coordinator;
-        _colorService = colorService;
         var times = SolarScheduleEngine.ResolveSunTimes(DateTime.Today, coordinator.Config.SolarLocation);
         Sunrise = times.Sunrise.ToTimeSpan();
         Sunset = times.Sunset.ToTimeSpan();
@@ -190,19 +188,19 @@ public partial class HardwareInspectorViewModel : ObservableObject
             return T("HDR 已启用，系统旁路 SDR 伽马表。", "HDR is active. The SDR gamma ramp is bypassed.");
 
         bool software = display.ActiveProtocol == BrightnessProtocol.SoftwareGamma;
-        GammaRamp? ramp;
+        GammaRamp? ramp = null;
         if (profile.PaperWhiteEnabled && paper != null)
             ramp = PaperWhiteMapper.BuildGammaRamp(paper.Kelvin, paper.LuminanceScale, software ? profile.CurrentBrightness : null);
         else if (_coordinator.GetScheduledKelvin(display.DisplayId) is int kelvin)
             ramp = PaperWhiteMapper.BuildGammaRamp(kelvin, 1, software ? profile.CurrentBrightness : null);
         else if (software)
             ramp = PaperWhiteMapper.BuildSoftwareBrightnessRamp(profile.CurrentBrightness);
-        else
-            ramp = _colorService.GetNativeSnapshot(display.GdiDeviceName);
-        if (ramp == null)
+        var samples = ramp is null ? _coordinator.GetNativeGammaSamples(display.DisplayId)
+            : new[] { 64, 128, 192, 255 }.Select(i => new GammaSample(i, ramp.Red[i], ramp.Green[i], ramp.Blue[i])).ToArray();
+        if (samples is null || samples.Count == 0)
             return T("未读取到伽马表", "Gamma ramp unavailable");
-        return "        R     G     B\n" + string.Join("\n", new[] { 64, 128, 192, 255 }.Select(i =>
-            $"{(int)Math.Round(i * 100.0 / 255),3}%  {ramp.Red[i],5} {ramp.Green[i],5} {ramp.Blue[i],5}"));
+        return "        R     G     B\n" + string.Join("\n", samples.Select(point =>
+            $"{(int)Math.Round(point.Index * 100.0 / 255),3}%  {point.Red,5} {point.Green,5} {point.Blue,5}"));
     }
 
     private bool CanApplyOffset() => SelectedDisplay is { } selected &&
@@ -248,14 +246,7 @@ public partial class HardwareInspectorViewModel : ObservableObject
 
         await RunAsync(async () =>
         {
-            var config = _coordinator.Config;
-            config.SolarLocation.ManualSunrise = TimeOnly.FromTimeSpan(Sunrise);
-            config.SolarLocation.ManualSunset = TimeOnly.FromTimeSpan(Sunset);
-            config.SolarLocation.UseAutomaticCoordinates = false;
-            config.OverrideCooldownMinutes = (int)CooldownMinutes;
-            await _coordinator.SaveConfigAsync(config);
-            if (IsSolarMode)
-                await _coordinator.EvaluateSolarStepAsync();
+            await _coordinator.SetScheduleAsync(TimeOnly.FromTimeSpan(Sunrise), TimeOnly.FromTimeSpan(Sunset), (int)CooldownMinutes);
             ScheduleFeedback = T("日程已保存", "Schedule saved");
         });
     }

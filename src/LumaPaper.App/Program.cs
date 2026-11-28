@@ -6,36 +6,20 @@ namespace LumaPaper.App;
 
 public static class Program
 {
-    internal static EventWaitHandle? Activation { get; private set; }
-    internal static bool LaunchedAtStartup { get; private set; }
+    internal static string? PipeName { get; private set; }
 
     [STAThread]
     public static void Main(string[] args)
     {
-        LaunchedAtStartup = args.Contains("--startup", StringComparer.OrdinalIgnoreCase);
-        using var activation = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LumaPaper.Show");
-        using var mutex = new Mutex(true, @"Local\LumaPaper.Instance", out bool first);
-        if (!first)
+        if (!args.Contains("--client", StringComparer.OrdinalIgnoreCase)) return;
+        int pipe = Array.IndexOf(args, "--pipe");
+        if (pipe >= 0 && pipe + 1 < args.Length) PipeName = args[pipe + 1];
+        ComWrappersSupport.InitializeComWrappers();
+        Application.Start(init =>
         {
-            if (!LaunchedAtStartup) activation.Set();
-            return;
-        }
-
-        Activation = activation;
-        try
-        {
-            ComWrappersSupport.InitializeComWrappers();
-            Application.Start(_init =>
-            {
-                SynchronizationContext.SetSynchronizationContext(
-                    new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-                _ = new App();
-            });
-        }
-        finally
-        {
-            Activation = null;
-            mutex.ReleaseMutex();
-        }
+            SynchronizationContext.SetSynchronizationContext(
+                new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+            _ = new App();
+        });
     }
 }

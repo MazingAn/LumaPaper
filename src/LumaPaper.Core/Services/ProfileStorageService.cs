@@ -1,17 +1,19 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 
 namespace LumaPaper.Core.Services;
 
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSerializable(typeof(AppConfig))]
+[JsonSerializable(typeof(List<DisplayProfile>))]
+[JsonSerializable(typeof(PaperWhiteProfileCatalog))]
+internal sealed partial class ProfileJson : JsonSerializerContext;
+
 public sealed class ProfileStorageService : IProfileStorageService
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true
-    };
-
     private readonly string _baseDirectory;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
@@ -28,7 +30,7 @@ public sealed class ProfileStorageService : IProfileStorageService
 
     public async Task<AppConfig> LoadAppConfigAsync(CancellationToken cancellationToken = default)
     {
-        var config = await ReadJsonAsync(AppConfigPath, () => new AppConfig(), cancellationToken);
+        var config = await ReadJsonAsync(AppConfigPath, ProfileJson.Default.AppConfig, () => new AppConfig(), cancellationToken);
         config.SolarLocation ??= new SolarCoordinates();
         if (config.SolarLocation.Latitude is < -90 or > 90 || config.SolarLocation.Longitude is < -180 or > 180)
             config.SolarLocation.UseAutomaticCoordinates = false;
@@ -44,12 +46,12 @@ public sealed class ProfileStorageService : IProfileStorageService
 
     public Task SaveAppConfigAsync(AppConfig config, CancellationToken cancellationToken = default)
     {
-        return WriteJsonAtomicAsync(AppConfigPath, config, cancellationToken);
+        return WriteJsonAtomicAsync(AppConfigPath, config, ProfileJson.Default.AppConfig, cancellationToken);
     }
 
     public async Task<IReadOnlyList<DisplayProfile>> LoadDisplayProfilesAsync(CancellationToken cancellationToken = default)
     {
-        var list = await ReadJsonAsync(DisplayProfilesPath, () => new List<DisplayProfile>(), cancellationToken);
+        var list = await ReadJsonAsync(DisplayProfilesPath, ProfileJson.Default.ListDisplayProfile, () => new List<DisplayProfile>(), cancellationToken);
         list.RemoveAll(p => string.IsNullOrWhiteSpace(p?.DisplayId));
         foreach (var profile in list)
         {
@@ -62,12 +64,12 @@ public sealed class ProfileStorageService : IProfileStorageService
 
     public Task SaveDisplayProfilesAsync(IEnumerable<DisplayProfile> profiles, CancellationToken cancellationToken = default)
     {
-        return WriteJsonAtomicAsync(DisplayProfilesPath, profiles.ToList(), cancellationToken);
+        return WriteJsonAtomicAsync(DisplayProfilesPath, profiles.ToList(), ProfileJson.Default.ListDisplayProfile, cancellationToken);
     }
 
     public async Task<IReadOnlyList<PaperWhiteProfile>> LoadPaperProfilesAsync(CancellationToken cancellationToken = default)
     {
-        var catalog = await ReadJsonAsync(PaperProfilesPath, () => new PaperWhiteProfileCatalog(), cancellationToken);
+        var catalog = await ReadJsonAsync(PaperProfilesPath, ProfileJson.Default.PaperWhiteProfileCatalog, () => new PaperWhiteProfileCatalog(), cancellationToken);
         var profiles = PaperWhiteProfileCatalog.CreateDefaults();
         var ids = profiles.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var profile in catalog.Profiles ?? [])
@@ -82,16 +84,16 @@ public sealed class ProfileStorageService : IProfileStorageService
         {
             Profiles = profiles.ToList()
         };
-        return WriteJsonAtomicAsync(PaperProfilesPath, catalog, cancellationToken);
+        return WriteJsonAtomicAsync(PaperProfilesPath, catalog, ProfileJson.Default.PaperWhiteProfileCatalog, cancellationToken);
     }
 
-    private async Task<T> ReadJsonAsync<T>(string path, Func<T> defaultFactory, CancellationToken cancellationToken)
+    private async Task<T> ReadJsonAsync<T>(string path, JsonTypeInfo<T> typeInfo, Func<T> defaultFactory, CancellationToken cancellationToken)
     {
         try
         {
             // Allow a concurrent atomic save to replace this path while we finish reading the old file.
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            var result = await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, cancellationToken);
+            var result = await JsonSerializer.DeserializeAsync(stream, typeInfo, cancellationToken);
             return result ?? defaultFactory();
         }
         catch (Exception error) when (error is JsonException or FileNotFoundException or DirectoryNotFoundException)
@@ -100,9 +102,9 @@ public sealed class ProfileStorageService : IProfileStorageService
         }
     }
 
-    private async Task WriteJsonAtomicAsync<T>(string path, T value, CancellationToken cancellationToken)
+    private async Task WriteJsonAtomicAsync<T>(string path, T value, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)
     {
-        byte[] snapshot = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
+        byte[] snapshot = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
         await _writeLock.WaitAsync(cancellationToken);
         string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try

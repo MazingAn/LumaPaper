@@ -6,7 +6,7 @@ using Xunit;
 
 namespace LumaPaper.Core.Tests;
 
-public class AdaptationCoordinatorTests : IDisposable
+public partial class AdaptationCoordinatorTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly FakeDisplayHardwareService _hardware = new();
@@ -295,11 +295,15 @@ public class AdaptationCoordinatorTests : IDisposable
         }
         public bool RejectBrightness { get; set; }
         public Func<int, Task>? BeforeSet { get; set; }
+        public Func<CancellationToken, Task>? BeforeEnumerate { get; set; }
         public List<DisplayIdentity> Displays { get; } = [];
         public List<(string DisplayId, int Brightness)> SetBrightnessCalls { get; } = [];
 
-        public Task<IReadOnlyList<DisplayIdentity>> EnumerateDisplaysAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<DisplayIdentity>>(Displays.ToList());
+        public async Task<IReadOnlyList<DisplayIdentity>> EnumerateDisplaysAsync(CancellationToken cancellationToken = default)
+        {
+            if (BeforeEnumerate is not null) await BeforeEnumerate(cancellationToken);
+            return Displays.ToList();
+        }
 
         public Task<int?> GetBrightnessAsync(string displayId, CancellationToken cancellationToken = default)
             => Task.FromResult<int?>(65);

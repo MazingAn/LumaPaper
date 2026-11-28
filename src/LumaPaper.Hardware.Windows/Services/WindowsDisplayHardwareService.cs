@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -374,73 +373,61 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         string target = $@"DISPLAY\{parts[1]}\{parts[2]}";
         try
         {
-            using var reader = new ManagementObjectSearcher(@"root\wmi",
-                "SELECT InstanceName, CurrentBrightness, Level FROM WmiMonitorBrightness WHERE Active = TRUE");
-            using var results = reader.Get();
-            foreach (ManagementObject obj in results)
+            using var wmi = WmiSession.Open();
+            using var row = wmi.First("SELECT InstanceName, CurrentBrightness, Level FROM WmiMonitorBrightness WHERE Active = TRUE", item =>
             {
-                using (obj)
-                {
-                    if (obj["InstanceName"] is not string name || obj["CurrentBrightness"] is not byte brightness || brightness > 100)
-                        continue;
-                    int suffix = name.LastIndexOf('_');
-                    string instance = suffix >= 0 && int.TryParse(name.AsSpan(suffix + 1), out _) ? name[..suffix] : name;
-                    if (!instance.Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    using var methods = WmiInstanceQuery("SELECT InstanceName FROM WmiMonitorBrightnessMethods", name);
-                    using var matches = methods.Get();
-                    if (matches.Count > 0) return new WmiPanel(name, obj["Level"] as byte[] ?? []);
-                }
-            }
+                if (item.String("InstanceName") is not string name || item.Byte("CurrentBrightness") is not <= 100) return false;
+                int suffix = name.LastIndexOf('_');
+                string instance = suffix >= 0 && int.TryParse(name.AsSpan(suffix + 1), out _) ? name[..suffix] : name;
+                return instance.Equals(target, StringComparison.OrdinalIgnoreCase);
+            });
+            if (row?.String("InstanceName") is not string id) return null;
+            using var methods = wmi.First(InstanceQuery("WmiMonitorBrightnessMethods", id));
+            return methods?.String("__RELPATH") is string ? new WmiPanel(id, row.Bytes("Level")) : null;
         }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-        return null;
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); return null; }
     }
 
-    private static ManagementObjectSearcher WmiInstanceQuery(string select, string instanceName)
+    private static string InstanceQuery(string className, string instanceName)
     {
         string escaped = instanceName.Replace("\\", "\\\\").Replace("'", "\\'");
-        return new ManagementObjectSearcher(@"root\wmi", $"{select} WHERE Active = TRUE AND InstanceName = '{escaped}'");
+        return $"SELECT * FROM {className} WHERE Active = TRUE AND InstanceName = '{escaped}'";
     }
 
     private static int? GetWmiBrightness(WmiPanel panel)
     {
         try
         {
-            using var reader = WmiInstanceQuery("SELECT CurrentBrightness FROM WmiMonitorBrightness", panel.InstanceName);
-            using var results = reader.Get();
-            foreach (ManagementObject obj in results)
-            {
-                using (obj) return obj["CurrentBrightness"] is byte brightness && brightness <= 100 ? brightness : null;
-            }
+            using var wmi = WmiSession.Open();
+            return ReadWmiBrightness(wmi, panel);
         }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-        return null;
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); return null; }
+    }
+
+    private static int? ReadWmiBrightness(WmiSession wmi, WmiPanel panel)
+    {
+        using var row = wmi.First(InstanceQuery("WmiMonitorBrightness", panel.InstanceName));
+        return row?.Byte("CurrentBrightness") is byte brightness && brightness <= 100 ? brightness : null;
     }
 
     private static bool SetWmiBrightness(WmiPanel panel, int percent)
     {
         try
         {
-            using var methods = WmiInstanceQuery("SELECT * FROM WmiMonitorBrightnessMethods", panel.InstanceName);
-            using var results = methods.Get();
-            foreach (ManagementObject obj in results)
+            using var wmi = WmiSession.Open();
+            using var methods = wmi.First(InstanceQuery("WmiMonitorBrightnessMethods", panel.InstanceName));
+            if (methods?.String("__RELPATH") is not string path) return false;
+            byte target = (byte)Math.Clamp(percent, 0, 100);
+            if (panel.Levels.Length > 0) target = panel.Levels.MinBy(value => Math.Abs(value - target));
+            if (ReadWmiBrightness(wmi, panel) == target) return true;
+            using var output = wmi.Invoke("WmiMonitorBrightnessMethods", path, "WmiSetBrightness", input =>
             {
-                using (obj)
-                using (var input = obj.GetMethodParameters("WmiSetBrightness"))
-                {
-                    byte target = (byte)Math.Clamp(percent, 0, 100);
-                    if (panel.Levels.Length > 0) target = panel.Levels.MinBy(value => Math.Abs(value - target));
-                    input["Timeout"] = 0u;
-                    input["Brightness"] = target;
-                    using var output = obj.InvokeMethod("WmiSetBrightness", input, null);
-                    if (output?["ReturnValue"] is not uint code || code != 0) return false;
-                    return ConfirmBrightness(() => GetWmiBrightness(panel) == target);
-                }
-            }
+                input.PutUint32("Timeout", 0);
+                input.PutByte("Brightness", target);
+            });
+            return (output?.MethodSucceeded() ?? true) && ConfirmBrightness(() => ReadWmiBrightness(wmi, panel) == target);
         }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-        return false;
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); return false; }
     }
 
     private static string FormatConnectionType(uint outputTechnology) => outputTechnology switch

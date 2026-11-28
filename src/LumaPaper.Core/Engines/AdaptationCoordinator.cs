@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using LumaPaper.Core.Interfaces;
+using LumaPaper.Core.Ipc;
 using LumaPaper.Core.Models;
 
 namespace LumaPaper.Core.Engines;
@@ -12,7 +13,7 @@ public enum CoordinatorState
     EasingBackToSolar
 }
 
-public sealed class AdaptationCoordinator : IDisposable
+public sealed class AdaptationCoordinator : IAdaptationSession, IDisposable
 {
     private readonly IDisplayHardwareService _hardwareService;
     private readonly IColorCalibrationService _colorService;
@@ -25,6 +26,8 @@ public sealed class AdaptationCoordinator : IDisposable
     private readonly Dictionary<string, DisplayIdentity> _displays = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DisplayProfile> _profiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<PaperWhiteProfile> _paperProfiles = [];
+    private readonly Dictionary<string, GammaSample[]?> _nativeSamples = new(StringComparer.OrdinalIgnoreCase);
+    private long _snapshotRevision;
     private AppConfig _config = new();
 
     private SynchronizationContext? _context;
@@ -128,6 +131,7 @@ public sealed class AdaptationCoordinator : IDisposable
     private async Task RefreshDisplaysCoreAsync(bool applyDefaults, CancellationToken cancellationToken)
     {
         var enumerated = await _hardwareService.EnumerateDisplaysAsync(cancellationToken);
+        _nativeSamples.Clear();
         var present = enumerated.Select(d => d.DisplayId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string missing in _displays.Keys.Where(id => !present.Contains(id)).ToArray())
         {
@@ -340,10 +344,66 @@ public sealed class AdaptationCoordinator : IDisposable
     public async Task SaveConfigAsync(AppConfig config, CancellationToken cancellationToken = default)
     {
         using var lease = await EnterStateAsync(cancellationToken);
+        await SaveConfigCoreAsync(config, cancellationToken);
+    }
+
+    private async Task SaveConfigCoreAsync(AppConfig config, CancellationToken cancellationToken)
+    {
         await _storageService.SaveAppConfigAsync(config, cancellationToken);
         _config = config;
         ScheduleNextTick();
         StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public async Task SetLanguageAsync(string language, CancellationToken cancellationToken = default)
+    {
+        using var lease = await EnterStateAsync(cancellationToken);
+        var config = _config.Copy();
+        config.Language = language;
+        await SaveConfigCoreAsync(config, cancellationToken);
+    }
+
+    public async Task SetScheduleAsync(TimeOnly sunrise, TimeOnly sunset, int cooldownMinutes, CancellationToken cancellationToken = default)
+    {
+        if (sunset.ToTimeSpan() - sunrise.ToTimeSpan() <
+            TimeSpan.FromMinutes(SolarScheduleEngine.SunriseWindowMinutes + SolarScheduleEngine.SunsetWindowMinutes))
+            throw new ArgumentException("Sunset must follow both solar transition windows.");
+        if (cooldownMinutes is < 1 or > 1440) throw new ArgumentOutOfRangeException(nameof(cooldownMinutes));
+        using var lease = await EnterStateAsync(cancellationToken);
+        var config = _config.Copy();
+        config.SolarLocation.UseAutomaticCoordinates = false;
+        config.SolarLocation.ManualSunrise = sunrise;
+        config.SolarLocation.ManualSunset = sunset;
+        config.OverrideCooldownMinutes = cooldownMinutes;
+        await SaveConfigCoreAsync(config, cancellationToken);
+        if (config.ActiveMode == AdaptationMode.SolarSchedule) await EvaluateSolarStepCoreAsync(CancellationToken.None);
+    }
+
+    public IReadOnlyList<GammaSample>? GetNativeGammaSamples(string displayId)
+    {
+        if (!_displays.TryGetValue(displayId, out var display) || display.IsHdrActive) return null;
+        var original = _colorService.GetNativeSnapshot(display.GdiDeviceName);
+        if (original is null) return null;
+        return Array.ConvertAll(new[] { 64, 128, 192, 255 },
+            i => new GammaSample(i, original.Red[i], original.Green[i], original.Blue[i]));
+    }
+
+    internal async Task<SessionSnapshot> CaptureSnapshotAsync(CancellationToken cancellationToken)
+    {
+        using var lease = await EnterStateAsync(cancellationToken);
+        var screens = new List<ScreenRuntime>(_displays.Count);
+        foreach (var (id, display) in _displays)
+        {
+            var profile = _profiles[id];
+            var kelvin = GetScheduledKelvin(id);
+            GammaSample[]? samples = null;
+            if (!profile.HdrActive && !profile.PaperWhiteEnabled && kelvin is null &&
+                display.ActiveProtocol != BrightnessProtocol.SoftwareGamma && !_nativeSamples.TryGetValue(id, out samples))
+                _nativeSamples[id] = samples = GetNativeGammaSamples(id)?.ToArray();
+            screens.Add(new(id, GetDisplayState(id), kelvin, profile.LastApplyFailed, samples));
+        }
+        return new(++_snapshotRevision, _config.Copy(), State, _displays.Values.ToArray(),
+            _profiles.Values.Select(p => p.Copy()).ToArray(), _paperProfiles.Select(p => p.Copy()).ToArray(), screens.ToArray());
     }
 
     public async Task EvaluateSolarStepAsync(CancellationToken cancellationToken = default)

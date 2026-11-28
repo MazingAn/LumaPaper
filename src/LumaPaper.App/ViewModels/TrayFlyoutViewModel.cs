@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LumaPaper.App.Localization;
 using LumaPaper.Core.Engines;
+using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media;
@@ -15,13 +16,16 @@ public sealed record DisplayChoice(string DisplayId, string DisplayName, Brightn
 
 public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
-    private readonly AdaptationCoordinator _coordinator;
+    private readonly IAdaptationSession _coordinator;
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly Action _openCalibration;
     private readonly Action _openHardwareInspector;
     private readonly Action _exitApplication;
+    private readonly Func<string?, Task> _selectDisplay;
+    private readonly string? _initialDisplayId;
     private readonly Dictionary<string, int> _pendingBrightness = new(StringComparer.OrdinalIgnoreCase);
     private Task _brightnessWrites = Task.CompletedTask;
+    private Task _selectionWrite = Task.CompletedTask;
     private bool _isSyncing;
     private bool _disposed;
     private string? _failedDisplayId;
@@ -51,14 +55,16 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
     [ObservableProperty] private SolidColorBrush _paperSwatch = new(Color.FromArgb(255, 238, 226, 205));
     [ObservableProperty] private string _protocolBadgeText = "";
 
-    public TrayFlyoutViewModel(AdaptationCoordinator coordinator, Action openCalibration,
-        Action openHardwareInspector, Action exitApplication)
+    public TrayFlyoutViewModel(IAdaptationSession coordinator, Action openCalibration,
+        Action openHardwareInspector, Action exitApplication, string? initialDisplayId, Func<string?, Task> selectDisplay)
     {
         _coordinator = coordinator;
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         _openCalibration = openCalibration;
         _openHardwareInspector = openHardwareInspector;
         _exitApplication = exitApplication;
+        _initialDisplayId = initialDisplayId;
+        _selectDisplay = selectDisplay;
         _coordinator.StateChanged += OnStateChanged;
         _coordinator.DisplaysUpdated += OnDisplaysUpdated;
         SyncFromCoordinator();
@@ -66,7 +72,24 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedDisplayChanged(DisplayChoice? value)
     {
-        if (!_isSyncing) SyncState();
+        if (_isSyncing) return;
+        SyncState();
+        if (value is not null) _selectionWrite = SaveSelectionAsync(_selectionWrite, value.DisplayId);
+    }
+
+    private async Task SaveSelectionAsync(Task previous, string displayId)
+    {
+        try
+        {
+            await previous;
+            await _selectDisplay(displayId);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            _failedDisplayId = displayId;
+            SyncState();
+        }
     }
 
     partial void OnBrightnessPercentChanged(int value)
@@ -104,7 +127,7 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     public Task FinishBrightnessChangesAsync() => _brightnessWrites;
 
-    public Task FinishPendingChangesAsync() => Task.WhenAll(_brightnessWrites,
+    public Task FinishPendingChangesAsync() => Task.WhenAll(_brightnessWrites, _selectionWrite,
         TogglePaperWhiteCommand.ExecutionTask ?? Task.CompletedTask, ToggleModeCommand.ExecutionTask ?? Task.CompletedTask);
 
     [RelayCommand]
@@ -180,7 +203,7 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         _isSyncing = true;
         try
         {
-            string? previousId = SelectedDisplay?.DisplayId;
+            string? previousId = SelectedDisplay?.DisplayId ?? _initialDisplayId;
             var screens = _coordinator.Displays.Values.ToArray();
             var choices = screens.Select(d =>
             {

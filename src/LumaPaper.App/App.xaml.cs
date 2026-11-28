@@ -2,11 +2,7 @@ using LumaPaper.App.Helpers;
 using LumaPaper.App.Localization;
 using LumaPaper.App.ViewModels;
 using LumaPaper.App.Views;
-using LumaPaper.Core.Engines;
-using LumaPaper.Core.Interfaces;
-using LumaPaper.Core.Services;
-using LumaPaper.Hardware.Windows.Services;
-using Microsoft.Extensions.DependencyInjection;
+using LumaPaper.Core.Ipc;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -14,57 +10,105 @@ namespace LumaPaper.App;
 
 public sealed partial class App : Application
 {
-    private readonly ServiceProvider _services;
     private readonly DispatcherQueue _queue;
-    private readonly AdaptationCoordinator _coordinator;
-    private readonly IHotkeyService _hotkeys;
-    private TrayIconManager? _tray;
+    private readonly RemoteSession _coordinator;
+    private readonly Queue<UiIntent> _pendingIntents = new();
     private TrayFlyoutWindow? _flyout;
     private PaperCalibrationDialog? _calibration;
     private HardwareInspectorWindow? _inspector;
-    private RegisteredWaitHandle? _activation;
     private string? _calibrationTarget;
+    private bool _ready;
     private bool _exiting;
+    private int _visibilityVersion;
     private Task _languageChange = Task.CompletedTask;
 
     public App()
     {
         InitializeComponent();
         _queue = DispatcherQueue.GetForCurrentThread();
-        _services = new ServiceCollection()
-            .AddSingleton<IProfileStorageService, ProfileStorageService>()
-            .AddSingleton<IAmbientLightProvider, SensorFreeAmbientLightProvider>()
-            .AddSingleton<IColorCalibrationService, WindowsGammaColorService>()
-            .AddSingleton<DisplayTopologyWatcher>()
-            .AddSingleton<IDisplayHardwareService, WindowsDisplayHardwareService>()
-            .AddSingleton<IHotkeyService, GlobalHotkeyService>()
-            .AddSingleton<AdaptationCoordinator>().BuildServiceProvider();
-        _coordinator = _services.GetRequiredService<AdaptationCoordinator>();
-        _hotkeys = _services.GetRequiredService<IHotkeyService>();
+        _coordinator = new RemoteSession(Program.PipeName);
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        await _coordinator.InitializeAsync();
+        _coordinator.IntentReceived += OnIntentReceived;
+        _coordinator.Disconnected += OnDisconnected;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await _coordinator.ConnectAsync(timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            if (!_exiting) CloseClient();
+            return;
+        }
+        if (_exiting) return;
         UiLanguage.Initialize(_coordinator.Config.Language);
+        UiLanguage.HotkeysAvailable = _coordinator.HotkeysAvailable;
         UiLanguage.Changed += OnLanguageChanged;
-        _hotkeys.HotkeyPressed += OnHotkey;
-        UiLanguage.HotkeysAvailable = _hotkeys.RegisterDefaultHotkeys();
         _coordinator.StateChanged += OnStateChanged;
         _coordinator.DisplaysUpdated += OnStateChanged;
-        CreatePanel();
-        _tray = new TrayIconManager(ToggleFlyout, ShowFlyout, () => ShowCalibration(), ShowInspector, ExitApplication);
-        _tray.Initialize();
-        _activation = ThreadPool.RegisterWaitForSingleObject(Program.Activation!,
-            (_, _) => _queue.TryEnqueue(ShowFlyout), null, Timeout.Infinite, false);
-        if (!Program.LaunchedAtStartup) ShowFlyout();
+        _flyout = new TrayFlyoutWindow(new TrayFlyoutViewModel(_coordinator,
+            () => ShowCalibration(), ShowInspector, () => _ = ExitClientAsync(true),
+            _coordinator.SelectedDisplayId, id => _coordinator.SelectDisplayAsync(id)));
+        AttachWindow(_flyout);
+        _ready = true;
+        while (_pendingIntents.TryDequeue(out var intent)) HandleIntent(intent.Kind, intent.DisplayId);
+        if (!AnyWindowVisible && !_exiting)
+            _ = RetireWhenHiddenAsync(_visibilityVersion, 3000);
     }
 
-    private void CreatePanel()
+    private void OnIntentReceived(object? sender, UiIntent intent)
     {
-        _flyout = new TrayFlyoutWindow(new TrayFlyoutViewModel(_coordinator,
-            () => ShowCalibration(), ShowInspector, ExitApplication));
-        Localize(_flyout);
+        if (_exiting) return;
+        if (!_ready) { _pendingIntents.Enqueue(intent); return; }
+        HandleIntent(intent.Kind, intent.DisplayId);
+    }
+
+    private void HandleIntent(UiIntentKind kind, string? displayId)
+    {
+        if (_exiting) return;
+        switch (kind)
+        {
+            case UiIntentKind.Show: ShowFlyout(); break;
+            case UiIntentKind.Toggle: ToggleFlyout(); break;
+            case UiIntentKind.Calibrate: ShowCalibration(displayId); break;
+            case UiIntentKind.Inspect: ShowInspector(displayId); break;
+            case UiIntentKind.Quit: _ = ExitClientAsync(false); break;
+        }
+    }
+
+    private void OnDisconnected(object? sender, EventArgs e) => _ = ExitClientAsync(false);
+
+    private void AttachWindow(Window window)
+    {
+        Localize(window);
+        window.AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidVisibilityChange) QueueIdleCheck();
+        };
+    }
+
+    private bool AnyWindowVisible => _flyout?.AppWindow.IsVisible == true ||
+        _calibration?.AppWindow.IsVisible == true || _inspector?.AppWindow.IsVisible == true;
+
+    private void QueueIdleCheck()
+    {
+        int revision = ++_visibilityVersion;
+        if (_ready && !_exiting && !AnyWindowVisible)
+            _ = RetireWhenHiddenAsync(revision);
+    }
+
+    private async Task RetireWhenHiddenAsync(int revision, int delay = 180)
+    {
+        // A tray click, a nested flyout or a window switch can briefly deactivate the panel.
+        await Task.Delay(delay);
+        bool StillHidden() => !_exiting && revision == _visibilityVersion && !AnyWindowVisible;
+        if (!StillHidden()) return;
+        await Task.WhenAll(FinishWindowOperationsAsync(), _languageChange);
+        if (StillHidden()) await ExitClientAsync(false);
     }
 
     private static void Localize(Window window)
@@ -84,9 +128,9 @@ public sealed partial class App : Application
     private void ShowFlyout()
     {
         if (_exiting || _flyout is null) return;
-        var (handle, id, guid) = _tray?.GetIconIdentifier() ?? (0, 0u, Guid.Empty);
+
         NativeWindowHelper.PositionFlyoutNearTray(_flyout, TrayFlyoutWindow.FlyoutWidthDip,
-            TrayFlyoutWindow.FlyoutHeightDip, handle, id, guid);
+            TrayFlyoutWindow.FlyoutHeightDip, (nint)_coordinator.TrayOwnerHwnd, _coordinator.TrayIconId, _coordinator.TrayIconGuid);
         _flyout.AppWindow.Show();
         NativeWindowHelper.BringToForeground(_flyout);
     }
@@ -95,8 +139,11 @@ public sealed partial class App : Application
     {
         if (_exiting) return;
         string? target = displayId ?? _flyout?.ViewModel.SelectedDisplay?.DisplayId;
-        _calibration ??= new PaperCalibrationDialog(new PaperCalibrationViewModel(_coordinator));
-        Localize(_calibration);
+        if (_calibration is null)
+        {
+            _calibration = new PaperCalibrationDialog(new PaperCalibrationViewModel(_coordinator));
+            AttachWindow(_calibration);
+        }
         if (_calibration.PendingSave.IsCompleted && (!_calibration.AppWindow.IsVisible || _calibrationTarget != target))
         {
             _calibrationTarget = target;
@@ -108,13 +155,19 @@ public sealed partial class App : Application
         NativeWindowHelper.BringToForeground(_calibration);
     }
 
-    private void ShowInspector()
+    private void ShowInspector() => ShowInspector(null);
+
+    private void ShowInspector(string? displayId)
     {
         if (_exiting) return;
-        _inspector ??= new HardwareInspectorWindow(new HardwareInspectorViewModel(
-            _coordinator, _services.GetRequiredService<IColorCalibrationService>()), ShowCalibration);
-        Localize(_inspector);
+        if (_inspector is null)
+        {
+            _inspector = new HardwareInspectorWindow(new HardwareInspectorViewModel(_coordinator), ShowCalibration);
+            AttachWindow(_inspector);
+            displayId ??= _flyout?.ViewModel.SelectedDisplay?.DisplayId;
+        }
         _inspector.ViewModel.RefreshTelemetry();
+        if (displayId is not null) _inspector.RestoreSelection(_inspector.ActiveSection, displayId);
         _inspector.AppWindow.Show();
         NativeWindowHelper.BringToForeground(_inspector);
     }
@@ -144,15 +197,14 @@ public sealed partial class App : Application
 
         oldPanel.ViewModel.SyncFromCoordinator();
         _flyout = new TrayFlyoutWindow(oldPanel.ViewModel);
-        Localize(_flyout);
+        AttachWindow(_flyout);
         CloseSecondaryWindows();
         oldPanel.AllowClose = true;
         oldPanel.Close();
-        _tray!.RefreshLanguage();
         if (inspectorModel != null)
         {
             _inspector = new HardwareInspectorWindow(inspectorModel, ShowCalibration);
-            Localize(_inspector);
+            AttachWindow(_inspector);
             inspectorModel.RefreshTelemetry();
             _inspector.RestoreSelection(inspectorSection, inspectorId);
             if (showInspector) _inspector.AppWindow.Show();
@@ -161,7 +213,7 @@ public sealed partial class App : Application
         {
             calibrationModel.RefreshLanguage();
             _calibration = new PaperCalibrationDialog(calibrationModel);
-            Localize(_calibration);
+            AttachWindow(_calibration);
             if (showCalibration)
             {
                 if (_calibrationTarget != null && _coordinator.Displays.TryGetValue(_calibrationTarget, out var display))
@@ -172,8 +224,7 @@ public sealed partial class App : Application
         if (origin is HardwareInspectorWindow && showInspector) NativeWindowHelper.BringToForeground(_inspector!);
         else ShowFlyout();
 
-        _coordinator.Config.Language = UiLanguage.Tag;
-        try { await _coordinator.SaveConfigAsync(_coordinator.Config); }
+        try { await _coordinator.SetLanguageAsync(UiLanguage.Tag); }
         catch (Exception ex)
         {
             if (_exiting) return;
@@ -206,57 +257,51 @@ public sealed partial class App : Application
         _calibration?.PendingSave ?? Task.CompletedTask,
         _inspector?.ViewModel.FinishPendingChangesAsync() ?? Task.CompletedTask);
 
-    private void OnHotkey(object? sender, HotkeyAction action)
-    {
-        _queue.TryEnqueue(() =>
-        {
-            if (_exiting || _flyout is null) return;
-            var vm = _flyout.ViewModel;
-            var command = action switch
-            {
-                HotkeyAction.BrightnessUp => vm.StepUpCommand,
-                HotkeyAction.BrightnessDown => vm.StepDownCommand,
-                HotkeyAction.TogglePaperWhite => (System.Windows.Input.ICommand)vm.TogglePaperWhiteCommand,
-                HotkeyAction.ResetDefault => vm.ResetToHardwareDefaultCommand,
-                _ => null
-            };
-            if (command?.CanExecute(null) == true) command.Execute(null);
-        });
-    }
-
     private void CloseSecondaryWindows()
     {
-        if (_calibration is not null)
+        if (_calibration is { } calibration)
         {
-            _calibration.AllowClose = true;
-            _calibration.Close();
             _calibration = null;
+            calibration.AllowClose = true;
+            calibration.Close();
         }
-        if (_inspector is not null)
+        if (_inspector is { } inspector)
         {
-            _inspector.AllowClose = true;
-            _inspector.Close();
             _inspector = null;
+            inspector.AllowClose = true;
+            inspector.Close();
         }
     }
 
-    private async void ExitApplication()
+    private async Task ExitClientAsync(bool exitResident)
     {
         if (_exiting) return;
+        _coordinator.RejectNewIntents();
         _exiting = true;
         _flyout?.AppWindow.Hide();
         _calibration?.AppWindow.Hide();
         _inspector?.AppWindow.Hide();
-        await Task.WhenAll(FinishWindowOperationsAsync(), _languageChange);
-        _activation?.Unregister(null);
+        try
+        {
+            await Task.WhenAll(FinishWindowOperationsAsync(), _languageChange);
+            if (exitResident) await _coordinator.RequestExitAsync();
+            else await _coordinator.DetachAsync();
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+        finally { CloseClient(); }
+    }
+
+    private void CloseClient()
+    {
+        _exiting = true;
         UiLanguage.Changed -= OnLanguageChanged;
+        _coordinator.IntentReceived -= OnIntentReceived;
+        _coordinator.Disconnected -= OnDisconnected;
         _coordinator.StateChanged -= OnStateChanged;
         _coordinator.DisplaysUpdated -= OnStateChanged;
-        _hotkeys.HotkeyPressed -= OnHotkey;
         _flyout?.ViewModel.Dispose();
         CloseSecondaryWindows();
-        _tray?.Dispose();
-        _services.Dispose();
+        _coordinator.Dispose();
         if (_flyout is not null)
         {
             _flyout.AllowClose = true;
