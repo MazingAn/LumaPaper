@@ -1,0 +1,11 @@
+.vs/
+**/bin/
+**/obj/
+**/TestResults/
+*.user
+*.suo
+/dist/
+/release/
+/artifacts/
+/验收/
+/视频制作/
