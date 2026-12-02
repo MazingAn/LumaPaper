@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:l="using:LumaPaper.App.Localization"
     Title="LumaPaper Adapt">
-    <Grid x:Name="Surface" RequestedTheme="Dark" Padding="22,20">
+    <Grid x:Name="Surface" RequestedTheme="Dark" Padding="20,16">
         <Grid.Resources>
             <SolidColorBrush x:Key="SceneFill" Color="#35383E" />
             <SolidColorBrush x:Key="SceneStroke" Color="#414248" />
@@ -12,8 +12,6 @@
             <SolidColorBrush x:Key="SelectedSceneFill" Color="#493C33" />
             <SolidColorBrush x:Key="SelectedSceneStroke" Color="#EFA46D" />
             <SolidColorBrush x:Key="SelectedSceneIcon" Color="#FFBB78" />
-            <SolidColorBrush x:Key="WarningDot" Color="#F49579" />
-            <SolidColorBrush x:Key="ModeDot" Color="#F3C766" />
             <Style x:Key="SectionTitle" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="18" />
                 <Setter Property="FontWeight" Value="SemiBold" />
@@ -29,7 +27,7 @@
                 <Setter Property="BorderBrush" Value="#43464B" />
             </Style>
             <Style x:Key="SceneButton" TargetType="Button">
-                <Setter Property="Height" Value="57" />
+                <Setter Property="Height" Value="43" />
                 <Setter Property="HorizontalAlignment" Value="Stretch" />
                 <Setter Property="HorizontalContentAlignment" Value="Center" />
                 <Setter Property="Padding" Value="3" />
@@ -54,10 +52,9 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Grid ColumnSpacing="6" Margin="0,0,0,19">
+        <Grid ColumnSpacing="6" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -88,11 +85,10 @@
             </Button>
         </Grid>
 
-        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto"
-                      HorizontalContentAlignment="Stretch">
-            <StackPanel>
+        <ScrollViewer x:Name="PanelScroll" Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="10">
                 <Grid>
-                    <ComboBox Height="41" Padding="40,5,32,5" HorizontalAlignment="Stretch"
+                    <ComboBox x:Name="DisplayPicker" Height="41" Padding="40,5,32,5" HorizontalAlignment="Stretch"
                               AutomationProperties.Name="{l:Text Zh=当前显示器, En=Current display}"
                               ItemsSource="{x:Bind ViewModel.Displays}" DisplayMemberPath="DisplayName"
                               SelectedItem="{x:Bind ViewModel.SelectedDisplay, Mode=TwoWay}"
@@ -103,77 +99,38 @@
                           Stroke="#E5E6E7" StrokeThickness="1.5" StrokeLineJoin="Round" Margin="15,0,0,0"
                           IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Center" />
                 </Grid>
-                <Grid Margin="0,10,0,0" ColumnSpacing="6">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <Button HorizontalAlignment="Left" Height="28" Padding="9,1" Background="#373534"
-                            BorderBrush="Transparent" CornerRadius="14" IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}"
-                            ToolTipService.ToolTip="{l:Text Zh=选择调光模式, En=Choose brightness mode}">
-                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                            <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#F3C766" />
-                            <TextBlock Text="{x:Bind ViewModel.ModeStatusText, Mode=OneWay}" FontSize="12" />
-                            <FontIcon Glyph="&#xE70D;" FontSize="9" />
-                        </StackPanel>
-                        <Button.Flyout>
-                            <MenuFlyout>
-                                <ToggleMenuFlyoutItem Text="{l:Text Zh=按日照自动调光, En=Follow solar schedule}"
-                                    IsChecked="{x:Bind ViewModel.IsSolarScheduleMode, Mode=OneWay}" Command="{x:Bind ViewModel.ToggleModeCommand}" />
-                            </MenuFlyout>
-                        </Button.Flyout>
-                    </Button>
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="{x:Bind ViewModel.ProtocolBadgeText, Mode=OneWay}"
-                               FontSize="11" Foreground="#AFB6BD" />
-                </Grid>
-
-                <Grid Margin="0,25,0,0">
-                    <TextBlock Text="{l:Text Zh=亮度调节, En=Brightness}" Style="{StaticResource SectionTitle}" />
-                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="7"
-                                IsHitTestVisible="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}">
-                        <Button Style="{StaticResource StepButton}" Command="{x:Bind ViewModel.StepDownCommand}"
-                                IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"
-                                AutomationProperties.Name="{l:Text Zh=降低亮度 5%, En=Decrease brightness by 5%}"
-                                ToolTipService.ToolTip="−5%">
-                            <FontIcon Glyph="&#xE738;" FontSize="13" />
-                        </Button>
-                        <Button Style="{StaticResource StepButton}" Command="{x:Bind ViewModel.StepUpCommand}"
-                                IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"
-                                AutomationProperties.Name="{l:Text Zh=提高亮度 5%, En=Increase brightness by 5%}"
-                                ToolTipService.ToolTip="+5%">
-                            <FontIcon Glyph="&#xE710;" FontSize="13" />
-                        </Button>
-                    </StackPanel>
-                </Grid>
-
-                <Grid Margin="0,18,0,0" ColumnSpacing="14">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions><RowDefinition Height="36" /><RowDefinition Height="34" /></Grid.RowDefinitions>
-                    <Grid x:Name="TrackArea" SizeChanged="OnTrackSizeChanged">
-                        <Slider x:Name="BrightnessSlider" Minimum="0" Maximum="100" StepFrequency="1"
-                                Value="{x:Bind ViewModel.BrightnessPercent, Mode=OneWay}" ValueChanged="OnBrightnessSliderValueChanged"
-                                AutomationProperties.Name="{l:Text Zh=屏幕亮度, En=Display brightness}"
-                                VerticalAlignment="Center" Foreground="#EB9A63" Background="#A8ABB1"
-                                IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}" IsThumbToolTipEnabled="False" />
-                        <Canvas IsHitTestVisible="False" VerticalAlignment="Center" Height="22">
-                            <Border x:Name="ValuePill" Height="22" Width="38" CornerRadius="11" Background="#985C37"
-                                    Visibility="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind ViewModel.BrightnessLabel, Mode=OneWay}" FontSize="11" Foreground="#FFEDDB"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                        </Canvas>
-                    </Grid>
-                    <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.BrightnessLabel, Mode=OneWay}"
-                               MinWidth="59" FontSize="27" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" />
-                    <Canvas Grid.Row="1" Visibility="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}">
-                        <Rectangle x:Name="DefaultTick" Width="1.5" Height="8" Fill="#D3C8BB" IsHitTestVisible="False" />
-                        <Button x:Name="DefaultButton" Canvas.Top="8" Height="25" MinHeight="0" Padding="6,0" FontSize="12"
-                                Background="Transparent" BorderBrush="Transparent" Foreground="#D9D5D0"
-                                Content="{x:Bind ViewModel.HardwareDefaultLabel, Mode=OneWay}"
-                                Command="{x:Bind ViewModel.ResetToHardwareDefaultCommand}" SizeChanged="OnTrackSizeChanged"
-                                ToolTipService.ToolTip="{l:Text Zh=恢复硬件默认亮度, En=Restore hardware default brightness}" />
-                    </Canvas>
-                </Grid>
-
-                <TextBlock Margin="0,22,0,0" Style="{StaticResource SectionTitle}" Text="{l:Text Zh=场景预设, En=Presets}" />
-                <Grid x:Name="SceneGrid" Margin="0,10,0,0" ColumnSpacing="7">
+                <Border Background="#30343B" BorderBrush="#45494E" BorderThickness="1" CornerRadius="10" Padding="14,12">
+                    <StackPanel Spacing="6">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="{l:Text Zh=亮度, En=Brightness}"/>
+                            <TextBlock Grid.Column="1" FontSize="23" FontWeight="SemiBold" Text="{x:Bind ViewModel.BrightnessLabel, Mode=OneWay}"/>
+                        </Grid>
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <RadioButton x:Name="ManualMode" GroupName="TrayMode" HorizontalAlignment="Stretch"
+                                Content="{l:Text Zh=手动亮度, En=Manual brightness}" Click="OnModeClick"
+                                IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"/>
+                            <RadioButton x:Name="AutoMode" GroupName="TrayMode" Grid.Column="1" HorizontalAlignment="Stretch"
+                                Content="{l:Text Zh=自动亮度, En=Auto brightness}" Click="OnModeClick"
+                                IsEnabled="{x:Bind ViewModel.CanSelectAuto, Mode=OneWay}"/>
+                        </Grid>
+                        <TextBlock FontSize="12" Foreground="#C4CACF" TextWrapping="Wrap" Text="{x:Bind ViewModel.ModeStatusText, Mode=OneWay}"/>
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Button Style="{StaticResource StepButton}" Command="{x:Bind ViewModel.StepDownCommand}" IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"
+                                AutomationProperties.Name="{l:Text Zh=降低亮度 5%, En=Decrease brightness by 5%}" ToolTipService.ToolTip="−5%">
+                                <FontIcon Glyph="&#xE738;" FontSize="13"/>
+                            </Button>
+                            <Slider x:Name="BrightnessSlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="1"
+                                ValueChanged="OnBrightnessChanged" VerticalAlignment="Center" Foreground="#EB9A63"
+                                IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}" AutomationProperties.Name="{l:Text Zh=屏幕亮度, En=Display brightness}"/>
+                            <Button Grid.Column="2" Style="{StaticResource StepButton}" Command="{x:Bind ViewModel.StepUpCommand}" IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"
+                                AutomationProperties.Name="{l:Text Zh=提高亮度 5%, En=Increase brightness by 5%}" ToolTipService.ToolTip="+5%">
+                                <FontIcon Glyph="&#xE710;" FontSize="13"/>
+                            </Button>
+                        </Grid>
+                        <Grid x:Name="SceneGrid" Margin="0,2,0,0" ColumnSpacing="7">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
@@ -183,7 +140,7 @@
                     </Button>
                     <Button Grid.Column="1" Style="{StaticResource SceneButton}" Tag="paper" Click="OnPresetClick" IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"
                             ToolTipService.ToolTip="{l:Text Zh=纸张阅读 · 40%, En=Paper reading · 40%}">
-                        <StackPanel Orientation="Horizontal" Spacing="5"><FontIcon Glyph="&#xE736;" FontSize="16" /><TextBlock VerticalAlignment="Center" MaxWidth="58" TextWrapping="Wrap" Text="{l:Text Zh=纸张阅读, En=Paper reading}" /></StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5"><FontIcon Glyph="&#xE736;" FontSize="16" /><TextBlock VerticalAlignment="Center" MaxWidth="64" TextWrapping="Wrap" Text="{l:Text Zh=阅读, En=Reading}" /></StackPanel>
                     </Button>
                     <Button Grid.Column="2" Style="{StaticResource SceneButton}" Tag="indoor" Click="OnPresetClick" IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}"
                             ToolTipService.ToolTip="{l:Text Zh=室内 · 65%, En=Indoor · 65%}">
@@ -194,44 +151,35 @@
                         <StackPanel Orientation="Horizontal" Spacing="5"><FontIcon Glyph="&#xE706;" FontSize="16" /><TextBlock VerticalAlignment="Center" Text="{l:Text Zh=明亮, En=Bright}" /></StackPanel>
                     </Button>
                 </Grid>
-
-                <Border Margin="0,22,0,0" CornerRadius="9" Padding="16" BorderThickness="1" BorderBrush="#E4D3B7"
-                        RequestedTheme="Light">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                            <GradientStop Color="#F7F1E5" Offset="0" /><GradientStop Color="#F1E5CE" Offset="1" />
-                        </LinearGradientBrush>
-                    </Border.Background>
-                    <StackPanel>
-                        <TextBlock FontSize="18" FontWeight="SemiBold" Foreground="#302A22"
-                                   Text="{l:Text Zh=纸白参考, En=Paper White Reference}" />
-                        <TextBlock Margin="0,5,0,0" FontSize="14" Foreground="#564D42" TextWrapping="Wrap"
-                                   MinHeight="42" Text="{x:Bind ViewModel.PaperDescription, Mode=OneWay}" />
-                        <Grid ColumnSpacing="9" Margin="0,16,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock FontSize="14" Foreground="#322B23" VerticalAlignment="Center" Text="{l:Text Zh=环境匹配, En=Ambient match}" />
-                            <ToggleSwitch x:Name="PaperToggle" Grid.Column="1" MinWidth="0" OffContent="" OnContent=""
-                                          AutomationProperties.Name="{l:Text Zh=匹配环境纸白, En=Match paper white}"
-                                          IsOn="{x:Bind ViewModel.IsPaperWhiteEnabled, Mode=OneWay}" Toggled="OnPaperToggled"
-                                          IsEnabled="{x:Bind ViewModel.CanUsePaperWhite, Mode=OneWay}" />
-                            <Border Grid.Column="2" Width="46" Height="48" CornerRadius="2" BorderThickness="1"
-                                    BorderBrush="#DACDB8" Background="{x:Bind ViewModel.PaperSwatch, Mode=OneWay}" />
-                            <StackPanel Grid.Column="3" VerticalAlignment="Center" Spacing="3">
-                                <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="#373029" TextTrimming="CharacterEllipsis"
-                                           Text="{x:Bind ViewModel.ActivePaperProfileName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ViewModel.ActivePaperProfileName, Mode=OneWay}" />
-                                <TextBlock FontSize="12" Foreground="#61564A" TextWrapping="Wrap" Text="{x:Bind ViewModel.PaperTargetDetails, Mode=OneWay}" />
-                            </StackPanel>
-                        </Grid>
+                        <Button x:Name="DefaultButton" HorizontalAlignment="Left" MinHeight="26" Padding="1,0" Background="Transparent" BorderBrush="Transparent"
+                            Foreground="#F4BC8F" Content="{x:Bind ViewModel.HardwareDefaultLabel, Mode=OneWay}"
+                            IsEnabled="{x:Bind ViewModel.CanAdjustBrightness, Mode=OneWay}" Command="{x:Bind ViewModel.ResetToHardwareDefaultCommand}"
+                            ToolTipService.ToolTip="{l:Text Zh=恢复硬件默认亮度, En=Restore hardware default brightness}"/>
                     </StackPanel>
                 </Border>
+                <Border CornerRadius="10" Padding="14,10" BorderThickness="1" BorderBrush="#E4D3B7" Background="#F5EBDA" RequestedTheme="Light">
+                    <StackPanel Spacing="5">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBlock VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Foreground="#302A22" Text="{l:Text Zh=白平衡, En=White balance}"/>
+                            <ToggleSwitch x:Name="PaperToggle" Grid.Column="1" MinWidth="0" OffContent="" OnContent="" Toggled="OnPaperToggled"
+                                AutomationProperties.Name="{l:Text Zh=启用色温调节, En=Enable color temperature}" IsEnabled="{x:Bind ViewModel.CanUsePaperWhite, Mode=OneWay}"/>
+                        </Grid>
+                        <TextBlock Foreground="#574633" FontSize="13" TextWrapping="Wrap" Text="{x:Bind ViewModel.WhitePointStatus, Mode=OneWay}"/>
+                        <Slider x:Name="TemperatureSlider" Minimum="3400" Maximum="7500" StepFrequency="50" Foreground="#A65C32" Background="#B3A898" ValueChanged="OnTemperatureChanged"
+                            AutomationProperties.Name="{l:Text Zh=白平衡色温, En=White balance temperature}" IsEnabled="{x:Bind ViewModel.IsPaperWhiteEnabled, Mode=OneWay}"/>
+                        <Grid>
+                            <TextBlock FontSize="11" Foreground="#675B4A" Text="{l:Text Zh=暖色 3400 K, En=Warm 3400 K}"/>
+                            <TextBlock FontSize="11" Foreground="#675B4A" HorizontalAlignment="Right" Text="{l:Text Zh=冷色 7500 K, En=Cool 7500 K}"/>
+                        </Grid>
+                        <Button Margin="0,3,0,0" HorizontalAlignment="Stretch" Padding="8,5" Background="#FDF8EF" BorderBrush="#CBBBA6"
+                            Content="{l:Text Zh=校准纸白, En=Calibrate to Paper}" Command="{x:Bind ViewModel.OpenCalibrationCommand}"
+                            IsEnabled="{x:Bind ViewModel.CanUsePaperWhite, Mode=OneWay}"/>
+                    </StackPanel>
+                </Border>
+                <TextBlock Foreground="#FFC09D" FontSize="12" TextWrapping="Wrap" Visibility="{x:Bind ViewModel.HasWarning, Mode=OneWay}"
+                    Text="{x:Bind ViewModel.WarningText, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
         </ScrollViewer>
-
-        <Button Grid.Row="2" Margin="0,16,0,0" HorizontalAlignment="Stretch" Height="40" CornerRadius="5"
-                FontSize="16" Background="#106DA9" Foreground="White" BorderBrush="#237BB1"
-                Content="{l:Text Zh=校准纸白, En=Calibrate to Paper}" Command="{x:Bind ViewModel.OpenCalibrationCommand}"
-                IsEnabled="{x:Bind ViewModel.CanUsePaperWhite, Mode=OneWay}" />
     </Grid>
 </Window>

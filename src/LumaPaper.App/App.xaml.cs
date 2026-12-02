@@ -159,11 +159,11 @@ public sealed partial class App : Application
     private void ShowInspector(string? displayId)
     {
         if (_exiting) return;
+        displayId ??= _flyout?.ViewModel.SelectedDisplay?.DisplayId;
         if (_inspector is null)
         {
             _inspector = new HardwareInspectorWindow(new HardwareInspectorViewModel(_coordinator), ShowCalibration);
             AttachWindow(_inspector);
-            displayId ??= _flyout?.ViewModel.SelectedDisplay?.DisplayId;
         }
         _inspector.ViewModel.RefreshTelemetry(_coordinator.HotkeyBindings);
         if (displayId is not null) _inspector.RestoreSelection(_inspector.ActiveSection, displayId);

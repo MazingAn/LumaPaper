@@ -29,62 +29,32 @@ public partial class AdaptationCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task ManualOverrideInSolarMode_Holds30MinCooldown_ThenEasesBackOver120Seconds()
+    public async Task ManualAdjustmentSurvivesEveryLaterTickAndRestartUntilExplicitSolarSelection()
     {
-        var localNow = new DateTime(2026, 6, 15, 22, 0, 0); // Night -> target brightness 20
-        var utcNow = new DateTime(2026, 6, 15, 22, 0, 0, DateTimeKind.Utc);
-
-        _hardware.Displays.Add(new DisplayIdentity
+        var now = new DateTime(2026, 6, 15, 23, 0, 0);
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = true });
+        using (var first = new AdaptationCoordinator(_hardware, _color, _storage, _ambient, nowProvider: () => now))
         {
-            DisplayId = "DISP1",
-            GdiDeviceName = @"\\.\DISPLAY1",
-            DdcSupported = true,
-            MaxLuminanceNits = 300
-        });
+            await first.InitializeAsync();
+            await first.SetDisplayModeAsync("one", AdaptationMode.SolarSchedule);
+            Assert.Equal(20, first.Profiles["one"].CurrentBrightness);
+            await first.SetManualBrightnessAsync("one", 80);
+            var count = _hardware.SetBrightnessCalls.Count;
+            now = now.AddDays(1);
+            await first.EvaluateSolarStepAsync();
+            await first.RefreshDisplaysAsync(true);
+            Assert.Equal(count, _hardware.SetBrightnessCalls.Count);
+            Assert.Equal(CoordinatorState.Manual, first.GetDisplayState("one"));
+        }
 
-        using var coordinator = new AdaptationCoordinator(
-            _hardware,
-            _color,
-            _storage,
-            _ambient,
-            nowProvider: () => localNow,
-            utcNowProvider: () => utcNow);
-
-        await coordinator.InitializeAsync();
-        await coordinator.SetAdaptationModeAsync(AdaptationMode.SolarSchedule);
-
-        // At night, solar target is 20
-        Assert.Equal(CoordinatorState.SolarTracking, coordinator.State);
-        Assert.Equal(20, coordinator.Profiles["DISP1"].CurrentBrightness);
-
-        // User manually overrides to 80%
-        await coordinator.SetManualBrightnessAsync("DISP1", 80);
-        Assert.Equal(CoordinatorState.ManualOverrideActive, coordinator.State);
-        Assert.Equal(80, coordinator.Profiles["DISP1"].CurrentBrightness);
-
-        // 29 minutes later: still in cooldown
-        utcNow = utcNow.AddMinutes(29);
-        await coordinator.EvaluateSolarStepAsync();
-        Assert.Equal(CoordinatorState.ManualOverrideActive, coordinator.State);
-        Assert.Equal(80, coordinator.Profiles["DISP1"].CurrentBrightness);
-
-        // At 30 minutes: enters EasingBackToSolar at start brightness (80)
-        utcNow = utcNow.AddMinutes(1);
-        await coordinator.EvaluateSolarStepAsync();
-        Assert.Equal(CoordinatorState.EasingBackToSolar, coordinator.State);
-        Assert.Equal(80, coordinator.Profiles["DISP1"].CurrentBrightness);
-
-        // At 60 seconds into 120s ease-back: halfway between 80 and 20 => 50
-        utcNow = utcNow.AddSeconds(60);
-        await coordinator.EvaluateSolarStepAsync();
-        Assert.Equal(CoordinatorState.EasingBackToSolar, coordinator.State);
-        Assert.Equal(50, coordinator.Profiles["DISP1"].CurrentBrightness);
-
-        // At 120 seconds: completes ease-back to SolarTracking (20)
-        utcNow = utcNow.AddSeconds(60);
-        await coordinator.EvaluateSolarStepAsync();
-        Assert.Equal(CoordinatorState.SolarTracking, coordinator.State);
-        Assert.Equal(20, coordinator.Profiles["DISP1"].CurrentBrightness);
+        using var next = new AdaptationCoordinator(_hardware, _color, _storage, _ambient, nowProvider: () => now);
+        await next.InitializeAsync();
+        Assert.Equal(80, next.Profiles["one"].CurrentBrightness);
+        Assert.Equal(CoordinatorState.Manual, next.State);
+        await next.EvaluateSolarStepAsync();
+        Assert.Equal(80, next.Profiles["one"].CurrentBrightness);
+        await next.SetDisplayModeAsync("one", AdaptationMode.SolarSchedule);
+        Assert.Equal(20, next.Profiles["one"].CurrentBrightness);
     }
 
     [Fact]
@@ -146,18 +116,33 @@ public partial class AdaptationCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task NightScheduleAppliesWarmWhiteAndManualModeRestoresTheNativeRamp()
+    public async Task SolarOnlyChangesBrightnessAndColorControlsNeverSendBacklightWrites()
     {
+        var now = new DateTime(2026, 1, 1, 23, 0, 0);
         _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = true });
-        using var coordinator = new AdaptationCoordinator(_hardware, _color, _storage, _ambient,
-            nowProvider: () => new DateTime(2026, 1, 1, 23, 0, 0));
-        await coordinator.InitializeAsync();
-        await coordinator.SetAdaptationModeAsync(AdaptationMode.SolarSchedule);
-        var warm = _color.AppliedRamps.Last().Ramp;
-        Assert.True(warm.Blue[255] < warm.Red[255]);
-        await coordinator.SetAdaptationModeAsync(AdaptationMode.Manual);
-        Assert.Null(coordinator.GetScheduledKelvin("one"));
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient, nowProvider: () => now);
+        await c.InitializeAsync();
+        await c.SetDisplayModeAsync("one", AdaptationMode.SolarSchedule);
+        Assert.Empty(_color.AppliedRamps);
+        var initialWrites = _hardware.SetBrightnessCalls.Count;
+        await c.SetPaperWhiteAsync("one", true, "prof-warm-lamp-01");
+        var preset = c.PaperProfiles.Single(p => p.Id == "prof-warm-lamp-01");
+        Assert.Equal(PaperWhiteMapper.BuildGammaRamp(preset.Kelvin, 1).Green, _color.AppliedRamps.Last().Ramp.Green);
+        await c.SetManualWhitePointAsync("one", 4300);
+        Assert.Equal(initialWrites, _hardware.SetBrightnessCalls.Count);
+        var colorWrites = _color.AppliedRamps.Count;
+        now = now.Date.AddHours(13);
+        await c.EvaluateSolarStepAsync();
+        Assert.Equal(colorWrites, _color.AppliedRamps.Count);
+        Assert.Null(c.GetScheduledKelvin("one"));
+        Assert.Equal(CoordinatorState.SolarTracking, c.GetDisplayState("one"));
+        var scheduled = c.Profiles["one"].CurrentBrightness;
+        var writes = _hardware.SetBrightnessCalls.Count;
+        await c.SetManualWhitePointAsync("one", null);
         Assert.Equal("screen", _color.ResetCalls.Last());
+        Assert.Equal(4300, c.Profiles["one"].ManualWhitePointKelvin);
+        Assert.Equal(scheduled, c.Profiles["one"].CurrentBrightness);
+        Assert.Equal(writes, _hardware.SetBrightnessCalls.Count);
     }
 
     [Fact]
@@ -174,21 +159,29 @@ public partial class AdaptationCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task RejectedHardwareWriteFallsBackToSoftwareUntilHardwareIsRetried()
+    public async Task VerifiedHardwareRejectionFallsBackOnceAndExplicitSoftwareBrightnessSurvivesRestart()
     {
         _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = true });
         _hardware.RejectBrightness = true;
-        using var coordinator = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
-        await coordinator.InitializeAsync();
-        Assert.True(coordinator.Displays["one"].DdcSupported);
-        Assert.Equal(BrightnessProtocol.SoftwareGamma, coordinator.Displays["one"].ActiveProtocol);
-        await coordinator.RefreshDisplaysAsync(applyDefaults: false);
-        Assert.Equal(BrightnessProtocol.SoftwareGamma, coordinator.Displays["one"].ActiveProtocol);
-        Assert.NotEmpty(_color.AppliedRamps);
-        _hardware.RejectBrightness = false;
-        await coordinator.RefreshDisplaysAsync(applyDefaults: true);
-        Assert.Equal(BrightnessProtocol.DdcCi, coordinator.Displays["one"].ActiveProtocol);
-        Assert.Equal("screen", _color.ResetCalls.Last());
+        using (var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient))
+        {
+            await c.InitializeAsync();
+            Assert.Empty(_hardware.SetBrightnessCalls);
+            await c.SetManualBrightnessAsync("one", 43);
+            Assert.Equal(BrightnessProtocol.SoftwareGamma, c.Displays["one"].ActiveProtocol);
+            var writes = _hardware.SetBrightnessCalls.Count;
+            await c.RefreshDisplaysAsync(true);
+            await c.SetManualWhitePointAsync("one", 4900);
+            Assert.Equal(writes, _hardware.SetBrightnessCalls.Count);
+        }
+        using var next = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await next.InitializeAsync();
+        Assert.Equal(43, next.Profiles["one"].CurrentBrightness);
+        var expected = PaperWhiteMapper.BuildGammaRamp(4900, 1, 43);
+        Assert.Equal(expected.Red, _color.AppliedRamps.Last().Ramp.Red);
+        Assert.Equal(expected.Blue, _color.AppliedRamps.Last().Ramp.Blue);
+        await next.SetManualWhitePointAsync("one", null);
+        Assert.Equal(PaperWhiteMapper.BuildSoftwareBrightnessRamp(43).Blue, _color.AppliedRamps.Last().Ramp.Blue);
     }
 
     [Fact]
@@ -211,33 +204,33 @@ public partial class AdaptationCoordinatorTests : IDisposable
     {
         _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = true });
         await _storage.SaveAppConfigAsync(new AppConfig { ActiveMode = AdaptationMode.SolarSchedule });
+        await _storage.SaveDisplayProfilesAsync([new DisplayProfile { DisplayId = "one" }]);
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "new", GdiDeviceName = "new", DdcSupported = true });
         using var coordinator = new AdaptationCoordinator(_hardware, _color, _storage, _ambient,
             nowProvider: () => new DateTime(2026, 1, 1, 23, 0, 0));
         await coordinator.InitializeAsync();
         Assert.Equal(("one", 20), Assert.Single(_hardware.SetBrightnessCalls));
+        Assert.Equal(CoordinatorState.Manual, coordinator.GetDisplayState("new"));
     }
 
     [Fact]
-    public async Task ReturningToManualRestoresThePersistedManualBrightnessForEachScreen()
+    public async Task EnteringManualLocksTheCurrentOutputRatherThanAddingAnOldOffsetToTheBaseline()
     {
-        foreach (var id in new[] { "one", "two" })
-            _hardware.Displays.Add(new DisplayIdentity { DisplayId = id, GdiDeviceName = id, DdcSupported = true });
-        using var coordinator = new AdaptationCoordinator(_hardware, _color, _storage, _ambient,
-            nowProvider: () => new DateTime(2026, 1, 1, 23, 0, 0));
-        await coordinator.InitializeAsync();
-        await coordinator.SetManualBrightnessAsync("one", 73);
-        await coordinator.SetManualBrightnessAsync("two", 48);
-        await coordinator.SetAdaptationModeAsync(AdaptationMode.SolarSchedule);
-        Assert.All(coordinator.Profiles.Values, profile => Assert.Equal(20, profile.CurrentBrightness));
-        await coordinator.SetAdaptationModeAsync(AdaptationMode.Manual);
-        Assert.Equal(73, coordinator.Profiles["one"].CurrentBrightness);
-        Assert.Equal(48, coordinator.Profiles["two"].CurrentBrightness);
-        Assert.All(await _storage.LoadDisplayProfilesAsync(), p => Assert.Equal(p.CurrentBrightness,
-            _hardware.SetBrightnessCalls.Last(write => write.DisplayId == p.DisplayId).Brightness));
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = true });
+        await _storage.SaveAppConfigAsync(new AppConfig { ActiveMode = AdaptationMode.SolarSchedule });
+        await _storage.SaveDisplayProfilesAsync([new DisplayProfile { DisplayId = "one", HardwareDefaultBrightness = 54, UserOffset = 46, CurrentBrightness = 46 }]);
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        _hardware.Readback["one"] = 46;
+        _hardware.SetBrightnessCalls.Clear();
+        await c.SetDisplayModeAsync("one", AdaptationMode.Manual);
+        Assert.Equal(46, c.Profiles["one"].CurrentBrightness);
+        Assert.Equal(-8, c.Profiles["one"].UserOffset);
+        Assert.Empty(_hardware.SetBrightnessCalls);
     }
 
     [Fact]
-    public async Task SolarOverrideOnlyHoldsTheSelectedDisplay()
+    public async Task ManualAdjustmentLeavesOtherDisplaysTrackingTheirOwnSchedule()
     {
         var now = new DateTime(2026, 1, 1, 15, 0, 0);
         foreach (string id in new[] { "one", "two" })
@@ -252,7 +245,8 @@ public partial class AdaptationCoordinatorTests : IDisposable
         Assert.Equal(79, coordinator.Profiles["one"].CurrentBrightness);
         Assert.Equal(20, coordinator.Profiles["two"].CurrentBrightness);
         Assert.Null(coordinator.GetScheduledKelvin("one"));
-        Assert.Equal(3900, coordinator.GetScheduledKelvin("two"));
+        Assert.Null(coordinator.GetScheduledKelvin("two"));
+        Assert.Equal(CoordinatorState.SolarTracking, coordinator.GetDisplayState("two"));
     }
 
     [Fact]
@@ -286,6 +280,195 @@ public partial class AdaptationCoordinatorTests : IDisposable
         Assert.Equal(original, coordinator.Profiles["one"].CurrentBrightness);
     }
 
+    [Fact]
+    public async Task FirstContactAndManualRescanObservePhysicalButtonsWithoutWritingHardwareOrGamma()
+    {
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "screen", GdiDeviceName = "A", DdcSupported = true });
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "software", GdiDeviceName = "B" });
+        _hardware.Readback["screen"] = 46;
+        await _storage.SaveDisplayProfilesAsync([new DisplayProfile
+            { DisplayId = "screen", HardwareDefaultBrightness = 54, UserOffset = 46, CurrentBrightness = 90 }]);
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        Assert.Equal(46, c.Profiles["screen"].CurrentBrightness);
+        Assert.Equal(100, c.Profiles["software"].CurrentBrightness);
+        _hardware.Readback["screen"] = 38;
+        await c.RefreshDisplaysAsync(true);
+        await c.EvaluateSolarStepAsync();
+        Assert.Equal(38, c.Profiles["screen"].CurrentBrightness);
+        Assert.Empty(_hardware.SetBrightnessCalls);
+        Assert.Empty(_color.AppliedRamps);
+        Assert.Empty(_color.ResetCalls);
+    }
+
+    [Fact]
+    public async Task RelativeHotkeyStartsAtThePhysicalButtonValueAndAbsoluteStillHonorsItsTarget()
+    {
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "panel", GdiDeviceName = "A", WmiSupported = true });
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        await c.SetManualBrightnessAsync("panel", 80);
+        _hardware.Readback["panel"] = 36;
+        await c.AdjustBrightnessAsync("panel", 5);
+        Assert.Equal(41, c.Profiles["panel"].CurrentBrightness);
+        Assert.Equal(("panel", 41), _hardware.SetBrightnessCalls.Last());
+        _hardware.Readback["panel"] = 63;
+        await c.SetManualBrightnessAsync("panel", 41);
+        Assert.Equal(41, _hardware.Readback["panel"]);
+    }
+
+    [Fact]
+    public async Task AnOldUnclaimedSoftwareEstimateIsNeverReappliedAsAUserChoice()
+    {
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "panel", GdiDeviceName = "A" });
+        await _storage.SaveDisplayProfilesAsync([new DisplayProfile
+            { DisplayId = "panel", CurrentBrightness = 54, HardwareDefaultBrightness = 54, UserOffset = 0 }]);
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        Assert.Equal(100, c.Profiles["panel"].CurrentBrightness);
+        Assert.Empty(_color.AppliedRamps);
+        await c.SetManualWhitePointAsync("panel", 4900);
+        Assert.Equal(PaperWhiteMapper.BuildGammaRamp(4900, 1).Red, _color.AppliedRamps.Last().Ramp.Red);
+    }
+
+    [Fact]
+    public async Task SolarTimerKeepsItsDeadlineDuringEditsToAnotherScreenAndUnchangedTicksDoNotWrite()
+    {
+        var timer = new RecordingTimeProvider();
+        var now = new DateTime(2026, 6, 1, 23, 0, 0);
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "automatic", GdiDeviceName = "C", DdcSupported = true });
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "manual", GdiDeviceName = "D", DdcSupported = true });
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient, () => now, timerProvider: timer);
+        await c.InitializeAsync();
+        await c.SetDisplayModeAsync("automatic", AdaptationMode.SolarSchedule);
+        await c.SetManualBrightnessAsync("manual", 44);
+        await c.SetManualWhitePointAsync("manual", 4800);
+        await c.RefreshDisplaysAsync();
+        await c.EvaluateSolarStepAsync();
+        Assert.Single(_hardware.SetBrightnessCalls, x => x.DisplayId == "automatic");
+        Assert.Equal((TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)), Assert.Single(timer.Ticks.Changes));
+        await c.SetDisplayModeAsync("automatic", AdaptationMode.Manual);
+        Assert.Equal((Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan), timer.Ticks.Changes.Last());
+    }
+
+    [Fact]
+    public async Task WeakIdentityOnlyAcceptsLiveExplicitChangesAndSuspendedOutputsReceiveNoCommands()
+    {
+        var strong = new DisplayIdentity { DisplayId = "strong", GdiDeviceName = "A", EdidModel = "same", SerialNumberHash = "123" };
+        var weak = strong with { DisplayId = "UNK-port-A", SerialNumberHash = "", RequiresExplicitControl = true };
+        await _storage.SaveDisplayProfilesAsync([new DisplayProfile { DisplayId = weak.DisplayId, BrightnessMode = AdaptationMode.SolarSchedule,
+            PaperWhiteEnabled = true, ManualWhitePointKelvin = 3400, CurrentBrightness = 15, BrightnessManaged = true }]);
+        _hardware.Displays.Add(strong);
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        await c.SetManualBrightnessAsync("strong", 41);
+        await c.SetManualWhitePointAsync("strong", 4900);
+        _hardware.Displays[0] = weak;
+        _color.AppliedRamps.Clear();
+        await c.RefreshDisplaysAsync();
+        await c.EvaluateSolarStepAsync();
+        Assert.Equal(CoordinatorState.Manual, c.GetDisplayState(weak.DisplayId));
+        Assert.False(c.Profiles[weak.DisplayId].PaperWhiteEnabled);
+        Assert.Empty(_color.AppliedRamps);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => c.SetDisplayModeAsync(weak.DisplayId, AdaptationMode.SolarSchedule));
+        await c.SetManualBrightnessAsync(weak.DisplayId, 27);
+        Assert.Equal(PaperWhiteMapper.BuildSoftwareBrightnessRamp(27).Blue, _color.AppliedRamps.Single().Ramp.Blue);
+        _hardware.Displays[0] = weak with { IsControlSuspended = true };
+        _color.AppliedRamps.Clear();
+        await c.RefreshDisplaysAsync();
+        await c.SetManualBrightnessAsync(weak.DisplayId, 88);
+        await c.SetManualWhitePointAsync(weak.DisplayId, 4800);
+        Assert.Empty(_color.AppliedRamps);
+        Assert.Equal(15, (await _storage.LoadDisplayProfilesAsync()).Single(p => p.DisplayId == weak.DisplayId).CurrentBrightness);
+        _hardware.Displays[0] = strong;
+        await c.RefreshDisplaysAsync();
+        Assert.Equal(PaperWhiteMapper.BuildGammaRamp(4900, 1, 41).Blue, _color.AppliedRamps.Single().Ramp.Blue);
+    }
+
+    [Theory]
+    [InlineData(false, false, 15)]
+    [InlineData(true, true, 15)]
+    [InlineData(true, false, 2)]
+    public async Task ReportedAndPersistedBrightnessMatchTheAvailableProtocolMinimum(bool hardware, bool rejects, int expected)
+    {
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = hardware });
+        _hardware.RejectBrightness = rejects;
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        await c.SetManualBrightnessAsync("one", 2);
+        Assert.Equal(expected, c.Profiles["one"].CurrentBrightness);
+        Assert.Equal(expected, (await _storage.LoadDisplayProfilesAsync()).Single().CurrentBrightness);
+        if (!hardware || rejects)
+            Assert.Equal(PaperWhiteMapper.BuildSoftwareBrightnessRamp(expected).Red, _color.AppliedRamps.Last().Ramp.Red);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnreadableOrDisconnectedDisplayCannotTransferDimmingToAnotherMonitor(bool unplugged)
+    {
+        var display = new DisplayIdentity { DisplayId = "serial1", GdiDeviceName = "A", DdcSupported = true };
+        _hardware.Displays.Add(display);
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        _hardware.RejectBrightness = true;
+        if (unplugged) _hardware.Displays[0] = display with { DisplayId = "serial2" };
+        else _hardware.Readback["serial1"] = null;
+        await c.SetManualBrightnessAsync("serial1", 24);
+        Assert.True(c.Profiles["serial1"].LastApplyFailed);
+        Assert.Equal(65, c.Profiles["serial1"].CurrentBrightness);
+        Assert.False(c.Profiles["serial1"].SoftwareBrightnessFallback);
+        Assert.Empty(_color.AppliedRamps);
+    }
+
+    [Fact]
+    public async Task ARejectedWhitePointNeitherRewritesUnchangedSolarBrightnessNorGetsClearedByAChangedBacklight()
+    {
+        var now = new DateTime(2026, 1, 1, 23, 0, 0);
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "one", GdiDeviceName = "screen", DdcSupported = true });
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient, nowProvider: () => now);
+        await c.InitializeAsync();
+        await c.SetDisplayModeAsync("one", AdaptationMode.SolarSchedule);
+        Assert.Single(_hardware.SetBrightnessCalls);
+        _color.RejectRamp = true;
+        await c.SetManualWhitePointAsync("one", 4900);
+        await c.EvaluateSolarStepAsync();
+        Assert.Single(_hardware.SetBrightnessCalls);
+        Assert.True(c.Profiles["one"].LastApplyFailed);
+        now = now.Date.AddHours(13);
+        await c.EvaluateSolarStepAsync();
+        Assert.Equal(2, _hardware.SetBrightnessCalls.Count);
+        Assert.True(c.Profiles["one"].LastApplyFailed);
+        await c.SetManualWhitePointAsync("one", null);
+        Assert.False(c.Profiles["one"].LastApplyFailed);
+    }
+
+    [Fact]
+    public async Task VerifiedNonCurrentTargetCannotReceiveAColorWriteEvenBeforeTopologyEvent()
+    {
+        _hardware.Displays.Add(new DisplayIdentity { DisplayId = "old", GdiDeviceName = "A" });
+        using var c = new AdaptationCoordinator(_hardware, _color, _storage, _ambient);
+        await c.InitializeAsync();
+        _hardware.CurrentTarget = false;
+        await c.SetManualWhitePointAsync("old", 4300);
+        Assert.True(c.Profiles["old"].LastApplyFailed);
+        Assert.Empty(_color.AppliedRamps);
+    }
+
+    private sealed class RecordingTimeProvider : TimeProvider
+    {
+        public RecordedTimer Ticks { get; } = new();
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => Ticks;
+    }
+
+    private sealed class RecordedTimer : ITimer
+    {
+        public List<(TimeSpan, TimeSpan)> Changes { get; } = [];
+        public bool Change(TimeSpan dueTime, TimeSpan period) { Changes.Add((dueTime, period)); return true; }
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class FakeDisplayHardwareService : IDisplayHardwareService
     {
         public event EventHandler? DisplayTopologyChanged
@@ -294,6 +477,10 @@ public partial class AdaptationCoordinatorTests : IDisposable
             remove { }
         }
         public bool RejectBrightness { get; set; }
+        public bool CurrentTarget { get; set; } = true;
+        public bool IsCurrentTarget(DisplayIdentity display) => CurrentTarget;
+        public Dictionary<string, int?> Readback { get; } = [];
+        public List<string> BrightnessReads { get; } = [];
         public Func<int, Task>? BeforeSet { get; set; }
         public Func<CancellationToken, Task>? BeforeEnumerate { get; set; }
         public List<DisplayIdentity> Displays { get; } = [];
@@ -306,12 +493,16 @@ public partial class AdaptationCoordinatorTests : IDisposable
         }
 
         public Task<int?> GetBrightnessAsync(string displayId, CancellationToken cancellationToken = default)
-            => Task.FromResult<int?>(65);
+        {
+            BrightnessReads.Add(displayId);
+            return Task.FromResult(Readback.GetValueOrDefault(displayId, 65));
+        }
 
         public async Task<bool> SetBrightnessAsync(string displayId, int brightnessPercent, CancellationToken cancellationToken = default)
         {
             if (BeforeSet != null) await BeforeSet(brightnessPercent);
             SetBrightnessCalls.Add((displayId, brightnessPercent));
+            if (!RejectBrightness) Readback[displayId] = brightnessPercent;
             return !RejectBrightness;
         }
 

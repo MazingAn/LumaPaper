@@ -4,11 +4,11 @@ When you check a printed page against a PDF at night, the screen can still look 
 
 LumaPaper runs in the Windows tray and adjusts each display individually. It also supports a sunrise and sunset schedule and works without a light sensor or camera. The interface is available in English and Simplified Chinese.
 
-<img src="docs/images/tray-panel-en.png" width="320" alt="English tray panel showing a test display at 70 percent brightness, four presets and the paper white controls">
+<img src="docs/images/tray-panel-en.png" width="320" alt="English tray panel with separate brightness mode and white balance controls">
 
 ## Install and run
 
-1. Download the free [Windows x64 installer for Intel or AMD](https://github.com/MazingAn/LumaPaper/releases/download/v0.1.3/LumaPaper-0.1.3-windows-x64-setup.exe) or the [Windows ARM64 installer](https://github.com/MazingAn/LumaPaper/releases/download/v0.1.3/LumaPaper-0.1.3-windows-arm64-setup.exe). If an earlier portable copy is running, right-click its tray icon and choose **Exit**. [All releases](https://github.com/MazingAn/LumaPaper/releases)
+1. Download the free [Windows x64 installer for Intel or AMD](https://github.com/MazingAn/LumaPaper/releases/download/v0.2.0/LumaPaper-0.2.0-windows-x64-setup.exe) or the [Windows ARM64 installer](https://github.com/MazingAn/LumaPaper/releases/download/v0.2.0/LumaPaper-0.2.0-windows-arm64-setup.exe). If an earlier portable copy is running, right-click its tray icon and choose **Exit**. [All releases](https://github.com/MazingAn/LumaPaper/releases)
 2. Run the installer. It installs LumaPaper for your Windows account and starts it in the notification area each time you sign in. Use **Settings → Apps → Startup** in Windows to change this later.
 3. Open **LumaPaper** from Start or click its tray icon. The language button in the upper-right corner switches between English and Simplified Chinese.
 
@@ -18,12 +18,15 @@ To update, right-click the tray icon, choose **Exit**, and run the newer install
 
 | Task | Steps |
 | --- | --- |
-| Set brightness | Select a display at the top of the tray panel. Drag the slider, use the **−** and **+** buttons, or choose a preset. Night, Paper reading, Indoor and Bright set the target to 15%, 40%, 65% and 90%. |
-| Match a sheet of paper | Put the paper beside the selected screen in the light you normally use. Choose **Calibrate to Paper**, adjust warmth and relative luminance, then select **Save and apply**. **Cancel** discards the edits. |
-| Schedule a change | Open **Hardware inspector** from the panel menu. Choose **Sun schedule** under **Light source & fallback**. Set sunrise, sunset and how long a manual change should hold under **Comfort & timing**. |
+| Hold a brightness | Select a display, then choose **Manual brightness** to keep its current level. Moving the brightness slider, choosing a preset, pressing a brightness shortcut or restoring the default also puts that display in manual mode. It stays there until you select **Auto brightness**. |
+| Follow a schedule | Choose **Auto brightness** for the selected display. Sunrise and sunset times are shared. The schedule changes brightness only. Other displays keep their own mode. |
+| Adjust white balance | Use the white balance switch and temperature slider on the same display. Lower Kelvin values produce a warmer white. Switching white balance off restores the original white point while keeping the brightness setting. |
+| Match paper | Place a sheet beside the screen under the light you normally use. Match how bright it looks with the brightness slider, then match its warmth with white balance. The calibration dialog saves a named color temperature. |
 | Check how brightness is applied | In **Hardware inspector**, select the display and check its control method. External monitors can use DDC/CI. Supported built-in panels can use Windows WMI. If a hardware write fails verification, LumaPaper can use software dimming on SDR displays. |
 
-Paper matching is a visual adjustment. The target luminance is relative, and the default brightness marker is an estimate based on the display's capabilities. While HDR is active, Windows retains control of the color ramp.
+Paper matching is a visual adjustment. The default brightness marker is an estimate. Warmer white reduces the blue channel, which can change perceived brightness even while the brightness setting and backlight stay fixed. On upgrade, saved paper presets keep their Kelvin values. Their old luminance factors no longer dim the screen. While HDR is active, Windows retains control of the color ramp.
+
+A newly connected display starts in manual mode. Upgrading from 0.1.x keeps the saved schedule choice for previously recognized displays. Software dimming covers 15–100%. Supported hardware backlights can use the full 0–100% range.
 
 Some drivers reject a color ramp that combines a warm white point with deep dimming. On an independent SDR display, LumaPaper can apply the white point through the graphics driver and supply the remaining dimming through a click-through black layer on that display. It removes the layer when the driver can apply the full adjustment or when you exit the app. The monitor's physical backlight can stay at its previous setting.
 

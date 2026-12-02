@@ -38,7 +38,7 @@
         <ScrollViewer x:Name="EditorScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
             <StackPanel Padding="24,19,24,0" Spacing="18">
                 <TextBlock FontSize="18" Foreground="#F4F7FA" TextWrapping="Wrap"
-                           Text="{l:Text Zh=将一张白纸放在屏幕旁，调节至两者色调和亮度接近。, En=Hold a sheet of white paper next to your screen and match the tone.}" />
+                           Text="{l:Text Zh=将一张白纸放在屏幕旁，调节色温，比较两者的白色。, En=Hold white paper beside the screen and adjust its color temperature.}" />
 
                 <Grid ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
@@ -69,7 +69,7 @@
                                 <TextBlock HorizontalAlignment="Right" Text="{x:Bind ViewModel.KelvinLabel, Mode=OneWay}" />
                             </Grid>
                             <Slider Minimum="3400" Maximum="7500" StepFrequency="50" TickFrequency="500" TickPlacement="BottomRight"
-                                    IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}"
+                                    IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}"
                                     AutomationProperties.Name="{l:Text Zh=纸张色温, En=Paper warmth}"
                                     Value="{x:Bind ViewModel.Kelvin, Mode=TwoWay}" />
                             <Grid>
@@ -77,27 +77,13 @@
                                 <TextBlock Style="{StaticResource Secondary}" HorizontalAlignment="Right" Text="7500 K" />
                             </Grid>
                         </StackPanel>
-                        <StackPanel>
-                            <Grid>
-                                <TextBlock Text="{l:Text Zh=亮度匹配, En=Luminance match}" FontSize="15" />
-                                <TextBlock HorizontalAlignment="Right" Text="{x:Bind ViewModel.LuminanceLabel, Mode=OneWay}" />
-                            </Grid>
-                            <Slider Minimum="55" Maximum="100" StepFrequency="1" TickFrequency="5" TickPlacement="BottomRight"
-                                    IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}"
-                                    AutomationProperties.Name="{l:Text Zh=亮度匹配, En=Luminance match}"
-                                    Value="{x:Bind ViewModel.LuminancePercent, Mode=TwoWay}" />
-                            <Grid>
-                                <TextBlock Style="{StaticResource Secondary}" Text="55%" />
-                                <TextBlock Style="{StaticResource Secondary}" HorizontalAlignment="Right" Text="100%" />
-                            </Grid>
-                        </StackPanel>
-                        <TextBox MaxLength="64" IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}"
+                        <TextBox MaxLength="64" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}"
                                  PlaceholderText="{l:Text Zh=自定义方案名称（可选）, En=Custom profile name (optional)}"
                                  AutomationProperties.Name="{l:Text Zh=自定义方案名称, En=Custom profile name}"
                                  Text="{x:Bind ViewModel.ProfileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Spacing="2">
-                        <ListView MaxHeight="186" IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}"
+                        <ListView MaxHeight="220" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}"
                                   AutomationProperties.Name="{l:Text Zh=纸白方案, En=Paper profiles}" SelectionMode="Single"
                                   ItemsSource="{x:Bind ViewModel.Presets}"
                                   SelectedItem="{x:Bind ViewModel.SelectedPreset, Mode=TwoWay}">
@@ -129,7 +115,7 @@
                     </StackPanel>
                 </Grid>
                 <TextBlock Visibility="{x:Bind ViewModel.HdrNoticeVisibility, Mode=OneWay}" Foreground="#F3CD8B" TextWrapping="Wrap"
-                           Text="{l:Text Zh=HDR 已开启。可以保存方案，系统会在 HDR 期间保护原有白点。, En=HDR is on. You can save a profile. Windows keeps control of the white point in HDR.}" />
+                           Text="{l:Text Zh=HDR 已开启。关闭 Windows HDR 后可调节色温。, En=Turn off Windows HDR to adjust the color temperature.}" />
             </StackPanel>
         </ScrollViewer>
         <Grid Grid.Row="1" Padding="24,12,24,20" ColumnSpacing="12">
@@ -142,7 +128,7 @@
                        Text="{x:Bind ViewModel.Status, Mode=OneWay}" />
             <Button Grid.Column="1" MinWidth="94" Click="OnCancel" Content="{l:Text Zh=取消, En=Cancel}" />
             <Button Grid.Column="2" MinWidth="148" Background="#197AB5" Foreground="White" Style="{StaticResource AccentButtonStyle}"
-                    Click="OnSave" IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}" Content="{l:Text Zh=保存并应用, En=Save and apply}" />
+                    Click="OnSave" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" Content="{l:Text Zh=保存并应用, En=Save and apply}" />
         </Grid>
     </Grid>
 </Window>

@@ -8,6 +8,7 @@ public static class PaperWhiteMapper
     public const int MaxKelvin = 7500;
     public const double MinLuminanceScale = 0.55;
     public const double MaxLuminanceScale = 1.00;
+    public const int MinSoftwareBrightness = 15;
     public const ushort MinimumNonZeroRampValue = 12;
 
     public static (double R, double G, double B) KelvinToRgbMultipliers(int kelvin)
@@ -37,7 +38,7 @@ public static class PaperWhiteMapper
         double clampedScale = Math.Clamp(luminanceScale, MinLuminanceScale, MaxLuminanceScale);
 
         double brightnessFactor = softwareBrightnessPercent.HasValue
-            ? Math.Clamp(softwareBrightnessPercent.Value, 15, 100) / 100.0
+            ? Math.Clamp(softwareBrightnessPercent.Value, MinSoftwareBrightness, 100) / 100.0
             : 1.0;
 
         double rFinal = rm * clampedScale * brightnessFactor;
@@ -57,7 +58,7 @@ public static class PaperWhiteMapper
 
     public static GammaRamp BuildSoftwareBrightnessRamp(int brightnessPercent)
     {
-        double factor = Math.Clamp(brightnessPercent, 15, 100) / 100.0;
+        double factor = Math.Clamp(brightnessPercent, MinSoftwareBrightness, 100) / 100.0;
         var ramp = new GammaRamp();
         for (int i = 0; i < GammaRamp.EntryCount; i++)
         {

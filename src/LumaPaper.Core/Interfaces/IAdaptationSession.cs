@@ -20,6 +20,8 @@ public interface IAdaptationSession
     Task AdjustBrightnessAsync(string displayId, int deltaPercent, CancellationToken cancellationToken = default);
     Task ResetToHardwareDefaultAsync(string displayId, CancellationToken cancellationToken = default);
     Task SetAdaptationModeAsync(AdaptationMode mode, CancellationToken cancellationToken = default);
+    Task SetDisplayModeAsync(string displayId, AdaptationMode mode, CancellationToken cancellationToken = default);
+    Task SetManualWhitePointAsync(string displayId, int? kelvin, CancellationToken cancellationToken = default);
     Task SetPaperWhiteAsync(string displayId, bool enabled, string? paperProfileId = null, CancellationToken cancellationToken = default);
     Task SavePaperProfileAsync(PaperWhiteProfile profile, CancellationToken cancellationToken = default);
     Task<bool> DeletePaperProfileAsync(string profileId, CancellationToken cancellationToken = default);

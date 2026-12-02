@@ -299,6 +299,8 @@ public sealed class SessionPipeServer(AdaptationCoordinator coordinator, string?
                 case Operation.Brightness: await core.SetManualBrightnessAsync(display, r.Number, token); break;
                 case Operation.Adjust: await core.AdjustBrightnessAsync(display, r.Number, token); break;
                 case Operation.Reset: await core.ResetToHardwareDefaultAsync(display, token); break;
+                case Operation.DisplayMode: await core.SetDisplayModeAsync(display, r.Mode, token); break;
+                case Operation.WhitePoint: await core.SetManualWhitePointAsync(display, r.Flag ? r.Number : null, token); break;
                 case Operation.Mode:
                     if (!Enum.IsDefined(r.Mode)) throw new ArgumentOutOfRangeException(nameof(r.Mode));
                     await core.SetAdaptationModeAsync(r.Mode, token); break;

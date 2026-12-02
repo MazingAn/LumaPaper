@@ -6,8 +6,6 @@ using LumaPaper.Core.Engines;
 using LumaPaper.Core.Interfaces;
 using LumaPaper.Core.Models;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Media;
-using Windows.UI;
 using static LumaPaper.App.Localization.UiLanguage;
 
 namespace LumaPaper.App.ViewModels;
@@ -16,50 +14,46 @@ public sealed record DisplayChoice(string DisplayId, string DisplayName, Brightn
 
 public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 {
+    private enum EditKind { Brightness, AdjustBrightness, ResetBrightness, Mode, WhitePoint, EnableWhite }
+    private sealed record Edit(string DisplayId, EditKind Kind, int Value, int Preview);
+    private readonly LinkedList<Edit> _edits = new();
+    private LinkedListNode<Edit>? _writing;
+    private Task _deviceWrites = Task.CompletedTask;
+    private Task _selectionWrite = Task.CompletedTask;
     private readonly IAdaptationSession _coordinator;
-    private readonly DispatcherQueue _dispatcherQueue;
+    private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
     private readonly Action _openCalibration;
     private readonly Action _openHardwareInspector;
     private readonly Action _exitApplication;
     private readonly Func<string?, Task> _selectDisplay;
     private readonly string? _initialDisplayId;
-    private readonly Dictionary<string, int> _pendingBrightness = new(StringComparer.OrdinalIgnoreCase);
-    private Task _brightnessWrites = Task.CompletedTask;
-    private Task _selectionWrite = Task.CompletedTask;
-    private bool _isSyncing;
+    private bool _syncingDisplays;
     private bool _disposed;
     private string? _failedDisplayId;
 
     public ObservableCollection<DisplayChoice> Displays { get; } = [];
-
     [ObservableProperty] private DisplayChoice? _selectedDisplay;
     [ObservableProperty] private bool _hasDisplay;
     [ObservableProperty] private bool _canAdjustBrightness;
+    [ObservableProperty] private bool _canSelectAuto;
     [ObservableProperty] private bool _canUsePaperWhite;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(BrightnessLabel))]
-    private int _brightnessPercent;
-
-    public string BrightnessLabel => HasDisplay ? $"{BrightnessPercent}%" : "—";
-
+    [ObservableProperty] private bool _isSolarScheduleMode;
+    [ObservableProperty] private bool _isPaperWhiteEnabled;
+    [ObservableProperty] private int _brightnessPercent;
+    [ObservableProperty] private int _minimumBrightness;
+    [ObservableProperty] private int _whitePointKelvin = 6500;
     [ObservableProperty] private int _hardwareDefaultBrightness;
     [ObservableProperty] private string _hardwareDefaultLabel = "—";
-    [ObservableProperty] private bool _isSolarScheduleMode;
     [ObservableProperty] private string _modeStatusText = "";
-    [ObservableProperty] private bool _hasWarning;
-    [ObservableProperty] private bool _isPaperWhiteEnabled;
-    [ObservableProperty] private string _activePaperProfileName = "—";
-    [ObservableProperty] private string _paperTargetDetails = "—";
-    [ObservableProperty] private string _paperDescription = "";
-    [ObservableProperty] private SolidColorBrush _paperSwatch = new(Color.FromArgb(255, 238, 226, 205));
-    [ObservableProperty] private string _protocolBadgeText = "";
+    [ObservableProperty] private string _whitePointStatus = "";
+    [ObservableProperty] private string _warningText = "";
+    public string BrightnessLabel => HasDisplay ? $"{BrightnessPercent}%" : "—";
+    public bool HasWarning => WarningText.Length != 0;
 
     public TrayFlyoutViewModel(IAdaptationSession coordinator, Action openCalibration,
         Action openHardwareInspector, Action exitApplication, string? initialDisplayId, Func<string?, Task> selectDisplay)
     {
         _coordinator = coordinator;
-        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         _openCalibration = openCalibration;
         _openHardwareInspector = openHardwareInspector;
         _exitApplication = exitApplication;
@@ -72,72 +66,51 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedDisplayChanged(DisplayChoice? value)
     {
-        if (_isSyncing) return;
+        if (_syncingDisplays || value is null) return;
         SyncState();
-        if (value is not null) _selectionWrite = SaveSelectionAsync(_selectionWrite, value.DisplayId);
+        _selectionWrite = SaveSelectionAsync(_selectionWrite, value.DisplayId);
     }
 
     private async Task SaveSelectionAsync(Task previous, string displayId)
     {
-        try
-        {
-            await previous;
-            await _selectDisplay(displayId);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(ex);
-            _failedDisplayId = displayId;
-            SyncState();
-        }
+        try { await previous; await _selectDisplay(displayId); }
+        catch (Exception ex) { ReportFailure(displayId, ex); SyncState(); }
     }
 
-    partial void OnBrightnessPercentChanged(int value)
+    private void ReportFailure(string id, Exception ex)
     {
-        if (_isSyncing || !CanAdjustBrightness || SelectedDisplay is null) return;
-        // Each target stays attached to the display that received the gesture.
-        _pendingBrightness[SelectedDisplay.DisplayId] = value;
-        if (_brightnessWrites.IsCompleted) _brightnessWrites = DrainBrightnessAsync();
+        System.Diagnostics.Debug.WriteLine(ex);
+        _failedDisplayId = id;
     }
 
-    private async Task DrainBrightnessAsync()
+    public void SetBrightness(int value)
     {
-        while (!_disposed && _pendingBrightness.Count > 0)
-        {
-            // Slider events can arrive faster than a monitor can accept DDC writes.
-            await Task.Delay(75);
-            if (_disposed) return;
-            var (id, level) = _pendingBrightness.First();
-            try
-            {
-                await _coordinator.SetManualBrightnessAsync(id, level);
-                if (_failedDisplayId == id) _failedDisplayId = null;
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine(ex);
-                _failedDisplayId = id;
-            }
-
-            if (_disposed) return;
-            if (_pendingBrightness[id] == level) _pendingBrightness.Remove(id);
-            SyncState();
-        }
+        if (CanAdjustBrightness) Enqueue(EditKind.Brightness, Math.Clamp(value, MinimumBrightness, 100));
     }
 
-    public Task FinishBrightnessChangesAsync() => _brightnessWrites;
+    public void SetWhitePoint(int kelvin)
+    {
+        if (CanUsePaperWhite && IsPaperWhiteEnabled)
+            Enqueue(EditKind.WhitePoint, Math.Clamp(kelvin, PaperWhiteMapper.MinKelvin, PaperWhiteMapper.MaxKelvin));
+    }
 
-    public Task FinishPendingChangesAsync() => Task.WhenAll(_brightnessWrites, _selectionWrite,
-        TogglePaperWhiteCommand.ExecutionTask ?? Task.CompletedTask, ToggleModeCommand.ExecutionTask ?? Task.CompletedTask);
+    public void SetWhiteEnabled(bool enabled)
+    {
+        if (CanUsePaperWhite && enabled != IsPaperWhiteEnabled) Enqueue(EditKind.EnableWhite, enabled ? 1 : 0);
+    }
 
-    [RelayCommand]
-    private void StepDown() => SetBrightness(BrightnessPercent - 5);
+    public void SetAuto(bool automatic)
+    {
+        if (CanAdjustBrightness && (!automatic || CanSelectAuto) && automatic != IsSolarScheduleMode)
+            Enqueue(EditKind.Mode, automatic ? 1 : 0);
+    }
 
-    [RelayCommand]
-    private void StepUp() => SetBrightness(BrightnessPercent + 5);
-
-    [RelayCommand]
-    private void ResetToHardwareDefault() => SetBrightness(HardwareDefaultBrightness);
+    [RelayCommand] private void StepDown() { if (CanAdjustBrightness) Enqueue(EditKind.AdjustBrightness, -5); }
+    [RelayCommand] private void StepUp() { if (CanAdjustBrightness) Enqueue(EditKind.AdjustBrightness, 5); }
+    [RelayCommand] private void ResetToHardwareDefault()
+    {
+        if (CanAdjustBrightness) Enqueue(EditKind.ResetBrightness, HardwareDefaultBrightness);
+    }
 
     public void ApplyPreset(string id)
     {
@@ -145,62 +118,71 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
         if (preset is not null) SetBrightness(preset.TargetBrightness);
     }
 
-    private void SetBrightness(int value)
+    // Keep gesture order across both sections. Coalesce only adjacent slider samples for the same device.
+    private void Enqueue(EditKind kind, int value)
     {
-        if (CanAdjustBrightness) BrightnessPercent = Math.Clamp(value, 0, 100);
-    }
-
-    [RelayCommand]
-    private async Task ToggleModeAsync()
-    {
-        await FinishBrightnessChangesAsync();
-        var mode = IsSolarScheduleMode ? AdaptationMode.Manual : AdaptationMode.SolarSchedule;
-        await ApplySettingAsync(SelectedDisplay?.DisplayId, () => _coordinator.SetAdaptationModeAsync(mode));
-    }
-
-    [RelayCommand]
-    private async Task TogglePaperWhiteAsync()
-    {
-        if (!CanUsePaperWhite || SelectedDisplay is null) return;
-        string id = SelectedDisplay.DisplayId;
-        bool enable = !IsPaperWhiteEnabled;
-        await FinishBrightnessChangesAsync();
-        await ApplySettingAsync(id, () => _coordinator.SetPaperWhiteAsync(id, enable));
-    }
-
-    private async Task ApplySettingAsync(string? id, Func<Task> write)
-    {
-        if (_disposed) return;
-        try
-        {
-            await write();
-            if (_failedDisplayId == id) _failedDisplayId = null;
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(ex);
-            _failedDisplayId = id;
-        }
+        if (_disposed || SelectedDisplay is null) return;
+        int preview = kind == EditKind.AdjustBrightness ? Math.Clamp(BrightnessPercent + value, MinimumBrightness, 100) : value;
+        var edit = new Edit(SelectedDisplay.DisplayId, kind, value, preview);
+        if (kind is EditKind.Brightness or EditKind.WhitePoint && _edits.Last is { } last && last != _writing &&
+            last.Value.DisplayId == edit.DisplayId && last.Value.Kind == kind) last.Value = edit;
+        else _edits.AddLast(edit);
+        if (_deviceWrites.IsCompleted) _deviceWrites = DrainAsync();
         SyncState();
     }
 
-    [RelayCommand] private void OpenCalibration() => _openCalibration();
+    private async Task DrainAsync()
+    {
+        await Task.Yield();
+        while (!_disposed && _edits.First is { } node)
+        {
+            if (node.Value.Kind is EditKind.Brightness or EditKind.WhitePoint) await Task.Delay(65);
+            if (_disposed) return;
+            _writing = node;
+            var (id, kind, value, _) = node.Value;
+            try
+            {
+                await (kind switch
+                {
+                    EditKind.Brightness => _coordinator.SetManualBrightnessAsync(id, value),
+                    EditKind.AdjustBrightness => _coordinator.AdjustBrightnessAsync(id, value),
+                    EditKind.ResetBrightness => _coordinator.ResetToHardwareDefaultAsync(id),
+                    EditKind.Mode => _coordinator.SetDisplayModeAsync(id, value == 1 ? AdaptationMode.SolarSchedule : AdaptationMode.Manual),
+                    EditKind.WhitePoint => _coordinator.SetManualWhitePointAsync(id, value),
+                    EditKind.EnableWhite => _coordinator.SetPaperWhiteAsync(id, value == 1),
+                    _ => throw new InvalidOperationException()
+                });
+                if (_failedDisplayId == id) _failedDisplayId = null;
+            }
+            catch (Exception ex) { ReportFailure(id, ex); }
+            _edits.Remove(node);
+            _writing = null;
+            SyncState();
+        }
+    }
+
+    public Task FinishPendingChangesAsync() => Task.WhenAll(_deviceWrites, _selectionWrite);
+
+    [RelayCommand] private async Task OpenCalibrationAsync()
+    {
+        await FinishPendingChangesAsync();
+        if (!_disposed) _openCalibration();
+    }
     [RelayCommand] private void OpenHardwareInspector() => _openHardwareInspector();
     [RelayCommand] private void Exit() => _exitApplication();
 
     private void OnStateChanged(object? sender, EventArgs e) => Dispatch(SyncState);
     private void OnDisplaysUpdated(object? sender, EventArgs e) => Dispatch(SyncFromCoordinator);
-
     private void Dispatch(Action action)
     {
-        if (_dispatcherQueue.HasThreadAccess) action();
-        else _dispatcherQueue.TryEnqueue(() => action());
+        if (_queue.HasThreadAccess) action();
+        else _queue.TryEnqueue(() => action());
     }
 
     public void SyncFromCoordinator()
     {
         if (_disposed) return;
-        _isSyncing = true;
+        _syncingDisplays = true;
         try
         {
             string? previousId = SelectedDisplay?.DisplayId ?? _initialDisplayId;
@@ -214,75 +196,70 @@ public partial class TrayFlyoutViewModel : ObservableObject, IDisposable
                 if (d.IsPrimary) name += T("（主显示器）", " (Primary)");
                 return new DisplayChoice(d.DisplayId, name, d.ActiveProtocol);
             }).ToArray();
-
             if (!Displays.SequenceEqual(choices))
             {
                 Displays.Clear();
                 foreach (var choice in choices) Displays.Add(choice);
             }
-            string? primaryId = screens.FirstOrDefault(d => d.IsPrimary)?.DisplayId;
-            SelectedDisplay = Displays.FirstOrDefault(d => d.DisplayId == previousId)
-                ?? Displays.FirstOrDefault(d => d.DisplayId == primaryId) ?? Displays.FirstOrDefault();
+            string? primary = screens.FirstOrDefault(d => d.IsPrimary)?.DisplayId;
+            SelectedDisplay = Displays.FirstOrDefault(d => d.DisplayId == previousId) ??
+                Displays.FirstOrDefault(d => d.DisplayId == primary) ?? Displays.FirstOrDefault();
         }
-        finally { _isSyncing = false; }
+        finally { _syncingDisplays = false; }
         SyncState();
     }
 
     private void SyncState()
     {
         if (_disposed) return;
-        _isSyncing = true;
-        try
+        string id = SelectedDisplay?.DisplayId ?? "";
+        _coordinator.Displays.TryGetValue(id, out var display);
+        _coordinator.Profiles.TryGetValue(id, out var profile);
+        var paper = _coordinator.PaperProfiles.FirstOrDefault(p => p.Id == profile?.ActivePaperProfileId);
+        HasDisplay = display != null && profile != null;
+        bool hdr = display?.IsHdrActive == true || profile?.HdrActive == true;
+        bool suspended = display?.IsControlSuspended == true;
+        CanAdjustBrightness = HasDisplay && !suspended && display!.ActiveProtocol != BrightnessProtocol.Unavailable &&
+            !(hdr && display.ActiveProtocol == BrightnessProtocol.SoftwareGamma);
+        CanSelectAuto = CanAdjustBrightness && display?.RequiresExplicitControl != true;
+        MinimumBrightness = display?.ActiveProtocol == BrightnessProtocol.SoftwareGamma ? PaperWhiteMapper.MinSoftwareBrightness : 0;
+        CanUsePaperWhite = HasDisplay && !hdr && !suspended;
+        bool automatic = HasDisplay && _coordinator.GetDisplayState(id) == CoordinatorState.SolarTracking;
+        int brightness = profile?.CurrentBrightness ?? 0;
+        bool enabled = profile?.PaperWhiteEnabled == true;
+        int? direct = profile?.ManualWhitePointKelvin;
+        foreach (var edit in _edits)
         {
-            string id = SelectedDisplay?.DisplayId ?? "";
-            _coordinator.Displays.TryGetValue(id, out var display);
-            _coordinator.Profiles.TryGetValue(id, out var profile);
-            HasDisplay = display is not null && profile is not null;
-            bool hdr = display?.IsHdrActive == true || profile?.HdrActive == true;
-            CanAdjustBrightness = HasDisplay && !(hdr && display!.ActiveProtocol == BrightnessProtocol.SoftwareGamma);
-            CanUsePaperWhite = HasDisplay && !hdr;
-            IsSolarScheduleMode = _coordinator.Config.ActiveMode == AdaptationMode.SolarSchedule;
-            BrightnessPercent = _pendingBrightness.TryGetValue(id, out int pending)
-                ? pending : profile?.CurrentBrightness ?? 0;
-            OnPropertyChanged(nameof(BrightnessLabel));
-            HardwareDefaultBrightness = profile?.HardwareDefaultBrightness ?? 0;
-            HardwareDefaultLabel = HasDisplay
-                ? T($"硬件默认 {HardwareDefaultBrightness}%", $"{HardwareDefaultBrightness}% hardware default")
-                : "—";
-
-            bool failed = profile?.LastApplyFailed == true || _failedDisplayId == id;
-            HasWarning = HasDisplay && (failed || !CanAdjustBrightness);
-            ModeStatusText = !HasDisplay ? T("等待连接显示器", "Waiting for a display")
-                : failed ? T("显示器设置未能应用", "Display settings could not be applied")
-                : !CanAdjustBrightness ? T("HDR 下无法软件调光", "Software dimming unavailable in HDR")
-                : _coordinator.GetDisplayState(id) switch
-                {
-                    CoordinatorState.SolarTracking => T("日照模式", "Solar schedule"),
-                    CoordinatorState.ManualOverrideActive => T("日照模式 · 手动覆盖", "Solar schedule · manual override"),
-                    CoordinatorState.EasingBackToSolar => T("正在恢复日照模式", "Returning to solar schedule"),
-                    _ => T("手动模式", "Manual mode")
-                };
-            ProtocolBadgeText = display?.ActiveProtocol switch
+            if (edit.DisplayId != id) continue;
+            switch (edit.Kind)
             {
-                BrightnessProtocol.DdcCi => "DDC/CI",
-                BrightnessProtocol.Wmi => "WMI",
-                BrightnessProtocol.SoftwareGamma => T("软件调光", "Software dimming"),
-                _ => ""
-            };
-
-            IsPaperWhiteEnabled = CanUsePaperWhite && profile?.PaperWhiteEnabled == true;
-            PaperDescription = hdr
-                ? T("HDR 已开启。关闭系统 HDR 后即可匹配纸白。", "Turn off Windows HDR to match the display to paper.")
-                : T("在当前光线下，将屏幕白色与桌上的纸张进行比较。", "Compare screen white with a sheet of paper under your current lighting.");
-            var paper = HasDisplay ? _coordinator.PaperProfiles.FirstOrDefault(p => p.Id == profile!.ActivePaperProfileId)
-                ?? _coordinator.PaperProfiles.FirstOrDefault() : null;
-            ActivePaperProfileName = paper is null ? T("无纸白配置", "No paper profile") : UiLanguage.PaperProfileName(paper);
-            PaperTargetDetails = paper is null ? "—" : $"{paper.Kelvin} K · {paper.LuminanceNits} cd/m²";
-            var rgb = PaperWhiteMapper.KelvinToRgbMultipliers(paper?.Kelvin ?? 6500);
-            var tint = Color.FromArgb(255, (byte)Math.Round(rgb.R * 255), (byte)Math.Round(rgb.G * 255), (byte)Math.Round(rgb.B * 255));
-            if (PaperSwatch.Color != tint) PaperSwatch = new SolidColorBrush(tint);
+                case EditKind.Mode: automatic = edit.Value == 1; break;
+                case EditKind.Brightness:
+                case EditKind.AdjustBrightness:
+                case EditKind.ResetBrightness: brightness = edit.Preview; automatic = false; break;
+                case EditKind.EnableWhite: enabled = edit.Value == 1; break;
+                case EditKind.WhitePoint: direct = edit.Value; enabled = true; break;
+            }
         }
-        finally { _isSyncing = false; }
+        IsSolarScheduleMode = automatic;
+        BrightnessPercent = brightness;
+        OnPropertyChanged(nameof(BrightnessLabel));
+        HardwareDefaultBrightness = profile?.HardwareDefaultBrightness ?? 0;
+        HardwareDefaultLabel = HasDisplay ? T($"恢复到 {HardwareDefaultBrightness}%", $"Restore {HardwareDefaultBrightness}%") : "—";
+        ModeStatusText = !HasDisplay ? T("等待连接显示器", "Waiting for a display")
+            : automatic ? T("按日照调节，手调亮度将切到手动", "Following the sun schedule. Adjust brightness to switch to Manual.")
+            : T("保持当前亮度", "Holding the current brightness");
+        WarningText = !HasDisplay ? "" : suspended ? T("显示器连接变化，控制已暂停。", "Controls paused while the display connection changes.")
+            : !CanAdjustBrightness ? T("当前输出不支持调节亮度。", "Brightness is unavailable on this output.")
+            : profile?.LastApplyFailed == true || _failedDisplayId == id ? T("驱动未确认上次更改。", "The driver did not confirm the last change.")
+            : !CanSelectAuto ? T("显示器身份未确认，仅可手动调节。", "Display identity unconfirmed. Use manual controls.") : "";
+        OnPropertyChanged(nameof(HasWarning));
+        IsPaperWhiteEnabled = CanUsePaperWhite && enabled;
+        WhitePointKelvin = direct ?? paper?.Kelvin ?? 6500;
+        WhitePointStatus = !HasDisplay ? "—" : hdr ? T("系统 HDR 管理白点", "Windows HDR manages the white point")
+            : !enabled ? T("显示器原生白点", "Native display white")
+            : direct != null || paper == null ? $"{WhitePointKelvin} K"
+            : $"{UiLanguage.PaperProfileName(paper)} · {WhitePointKelvin} K";
     }
 
     public void Dispose()

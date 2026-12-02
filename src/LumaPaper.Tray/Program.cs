@@ -75,10 +75,14 @@ internal static class Program
             if (stopping.Task.IsCompleted) return;
             try
             {
-                DisplayIdentity? display = null;
-                if (server.SelectedDisplayId is string id) coordinator.Displays.TryGetValue(id, out display);
-                display ??= coordinator.Displays.Values.FirstOrDefault(d => d.IsPrimary) ?? coordinator.Displays.Values.FirstOrDefault();
-                if (display is null || !coordinator.Profiles.TryGetValue(display.DisplayId, out var profile)) return;
+                DisplayIdentity? display;
+                if (server.SelectedDisplayId is string id)
+                {
+                    // A disconnected selection must not redirect its next key press to a different monitor.
+                    if (!coordinator.Displays.TryGetValue(id, out display)) return;
+                }
+                else display = coordinator.Displays.Values.FirstOrDefault(d => d.IsPrimary) ?? coordinator.Displays.Values.FirstOrDefault();
+                if (display is null || display.IsControlSuspended || !coordinator.Profiles.TryGetValue(display.DisplayId, out var profile)) return;
                 bool hdr = display.IsHdrActive || profile.HdrActive;
                 if (key == HotkeyAction.TogglePaperWhite)
                 {

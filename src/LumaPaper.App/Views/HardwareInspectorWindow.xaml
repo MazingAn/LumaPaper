@@ -50,9 +50,9 @@
             </NavigationView.PaneHeader>
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="HardwareItem" Content="{l:Text Zh='显示器与硬件', En='Displays &amp; hardware'}"><NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;" /></NavigationViewItem.Icon></NavigationViewItem>
-                <NavigationViewItem x:Name="ModesItem" Content="{l:Text Zh='光源与调节方式', En='Light source &amp; fallback'}"><NavigationViewItem.Icon><FontIcon Glyph="&#xE706;" /></NavigationViewItem.Icon></NavigationViewItem>
-                <NavigationViewItem x:Name="TimingItem" Content="{l:Text Zh='舒适度与日程', En='Comfort &amp; timing'}"><NavigationViewItem.Icon><FontIcon Glyph="&#xE823;" /></NavigationViewItem.Icon></NavigationViewItem>
-                <NavigationViewItem x:Name="CalibrationItem" Content="{l:Text Zh='纸白校准', En='Paper calibration'}" SelectsOnInvoked="False" IsEnabled="{x:Bind ViewModel.HasDisplay, Mode=OneWay}">
+                <NavigationViewItem x:Name="ModesItem" Content="{l:Text Zh='亮度模式', En='Brightness mode'}"><NavigationViewItem.Icon><FontIcon Glyph="&#xE706;" /></NavigationViewItem.Icon></NavigationViewItem>
+                <NavigationViewItem x:Name="TimingItem" Content="{l:Text Zh='日照时间', En='Sun schedule'}"><NavigationViewItem.Icon><FontIcon Glyph="&#xE823;" /></NavigationViewItem.Icon></NavigationViewItem>
+                <NavigationViewItem x:Name="CalibrationItem" Content="{l:Text Zh='纸白校准', En='Paper calibration'}" SelectsOnInvoked="False" IsEnabled="{x:Bind ViewModel.CanCalibrate, Mode=OneWay}">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE790;"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
@@ -110,10 +110,10 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <TextBlock Text="{l:Text Zh='基线偏移', En='Offset'}" VerticalAlignment="Center"/>
-                                    <Slider Grid.Column="1" Minimum="{x:Bind ViewModel.MinimumOffset, Mode=OneWay}" Maximum="{x:Bind ViewModel.MaximumOffset, Mode=OneWay}" Value="{x:Bind ViewModel.Offset, Mode=TwoWay}" StepFrequency="1" VerticalAlignment="Center"
+                                    <Slider Grid.Column="1" Minimum="{x:Bind ViewModel.MinimumOffset, Mode=OneWay}" Maximum="{x:Bind ViewModel.MaximumOffset, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanSetMode, Mode=OneWay}" Value="{x:Bind ViewModel.Offset, Mode=TwoWay}" StepFrequency="1" VerticalAlignment="Center"
                                         AutomationProperties.Name="{l:Text Zh='基线亮度偏移', En='Brightness offset from baseline'}"/>
                                     <TextBlock Grid.Column="2" MinWidth="36" FontWeight="SemiBold" VerticalAlignment="Center" Text="{x:Bind ViewModel.OffsetLabel, Mode=OneWay}"/>
-                                    <Button Grid.Column="3" Padding="10,3" VerticalAlignment="Center" Content="{l:Text Zh='应用', En='Apply'}" Command="{x:Bind ViewModel.ApplyOffsetCommand}"/>
+                                    <Button Grid.Column="3" Padding="10,3" VerticalAlignment="Center" Content="{l:Text Zh='应用为手动亮度', En='Apply as manual brightness'}" Command="{x:Bind ViewModel.ApplyOffsetCommand}"/>
                                     <Grid Grid.Row="1" Grid.Column="1" Margin="0,-2,0,1">
                                         <TextBlock Style="{StaticResource FineText}" Text="{x:Bind ViewModel.FormatOffset(ViewModel.MinimumOffset), Mode=OneWay}"/>
                                         <TextBlock Style="{StaticResource FineText}" HorizontalAlignment="Right" Text="{x:Bind ViewModel.FormatOffset(ViewModel.MaximumOffset), Mode=OneWay}"/>
@@ -124,27 +124,30 @@
                     </StackPanel>
 
                     <StackPanel x:Name="ModeSection" Spacing="5">
+                        <ComboBox x:Name="ModeTarget" Visibility="Collapsed" HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                                  Header="{l:Text Zh='显示器', En='Display'}" ItemsSource="{x:Bind ViewModel.Displays}" DisplayMemberPath="Label"
+                                  SelectedItem="{x:Bind ViewModel.SelectedDisplay, Mode=TwoWay}" />
                         <TextBlock Text="{l:Text Zh='亮度调节方式', En='Brightness mode'}" Style="{StaticResource SectionTitle}" Margin="0,2,0,3"/>
                         <Border Style="{StaticResource ModeCard}">
-                            <RadioButton GroupName="AdaptationMode" HorizontalAlignment="Stretch" IsChecked="{x:Bind ViewModel.IsSolarMode, Mode=OneWay}" Command="{x:Bind ViewModel.SelectModeCommand}" CommandParameter="Solar">
+                            <RadioButton x:Name="InspectorAuto" GroupName="AdaptationMode" AutomationProperties.Name="{l:Text Zh=自动亮度, En=Auto brightness}" HorizontalAlignment="Stretch" IsEnabled="{x:Bind ViewModel.CanUseAuto, Mode=OneWay}" IsChecked="{x:Bind ViewModel.IsSolarMode, Mode=OneWay}" Command="{x:Bind ViewModel.SelectModeCommand}" CommandParameter="Solar">
                                 <Grid ColumnSpacing="12" Padding="4,3">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <FontIcon Glyph="&#xE706;" FontSize="18" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Spacing="2">
-                                        <TextBlock Text="{l:Text Zh='日出日落', En='Sun schedule'}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{l:Text Zh='自动亮度', En='Auto brightness'}" FontWeight="SemiBold"/>
                                         <TextBlock Text="{l:Text Zh='按设定的本地日出和日落时间渐变亮度', En='Follow local sunrise and sunset times.'}" Style="{StaticResource FineText}"/>
                                     </StackPanel>
                                 </Grid>
                             </RadioButton>
                         </Border>
                         <Border Style="{StaticResource ModeCard}">
-                            <RadioButton GroupName="AdaptationMode" HorizontalAlignment="Stretch" IsChecked="{x:Bind ViewModel.IsManualMode, Mode=OneWay}" Command="{x:Bind ViewModel.SelectModeCommand}" CommandParameter="Manual">
+                            <RadioButton x:Name="InspectorManual" GroupName="AdaptationMode" AutomationProperties.Name="{l:Text Zh=手动亮度, En=Manual brightness}" HorizontalAlignment="Stretch" IsEnabled="{x:Bind ViewModel.CanSetMode, Mode=OneWay}" IsChecked="{x:Bind ViewModel.IsManualMode, Mode=OneWay}" Command="{x:Bind ViewModel.SelectModeCommand}" CommandParameter="Manual">
                                 <Grid ColumnSpacing="12" Padding="4,3">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <FontIcon Glyph="&#xE9E9;" FontSize="18" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Spacing="2">
-                                        <TextBlock Text="{l:Text Zh='手动调节', En='Manual controls'}" FontWeight="SemiBold"/>
-                                        <TextBlock Text="{l:Text Zh='使用亮度滑块或快捷键调节', En='Adjust brightness with the slider or shortcuts.'}" Style="{StaticResource FineText}"/>
+                                        <TextBlock Text="{l:Text Zh='手动亮度', En='Manual brightness'}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{l:Text Zh='保持当前亮度，直至再次选择自动。', En='Keeps the current brightness until you select Auto again.'}" Style="{StaticResource FineText}"/>
                                     </StackPanel>
                                 </Grid>
                             </RadioButton>
@@ -161,7 +164,7 @@
                             <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='屏幕尺寸', En='Panel dimensions'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Size, Mode=OneWay}"/></TextBlock>
                             <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='色彩模式', En='Color mode'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Hdr, Mode=OneWay}"/></TextBlock>
                             <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='目标亮度', En='Target brightness'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Brightness, Mode=OneWay}"/></TextBlock>
-                            <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='纸白', En='Paper white'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Paper, Mode=OneWay}"/></TextBlock>
+                            <TextBlock Style="{StaticResource FieldText}"><Run Text="{l:Text Zh='白平衡', En='White balance'}" Foreground="#515B64"/><Run Text="  "/><Run Text="{x:Bind ViewModel.Telemetry.Paper, Mode=OneWay}"/></TextBlock>
                             <TextBlock Text="{l:Text Zh='输出曲线预览', En='Output curve preview'}" FontWeight="SemiBold" Margin="0,8,0,0"/>
                             <TextBlock IsTextSelectionEnabled="True" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Text="{x:Bind ViewModel.Telemetry.Ramp, Mode=OneWay}"/>
                         </StackPanel>
@@ -172,8 +175,6 @@
                             <StackPanel Spacing="15">
                                 <TimePicker Header="{l:Text Zh='日出时间', En='Sunrise'}" ClockIdentifier="24HourClock" Time="{x:Bind ViewModel.Sunrise, Mode=TwoWay}"/>
                                 <TimePicker Header="{l:Text Zh='日落时间', En='Sunset'}" ClockIdentifier="24HourClock" Time="{x:Bind ViewModel.Sunset, Mode=TwoWay}"/>
-                                <NumberBox Header="{l:Text Zh='手动调节后保持的分钟数', En='Hold manual changes for (minutes)'}" Minimum="1" Maximum="1440" SmallChange="1" SpinButtonPlacementMode="Compact" HorizontalAlignment="Left" MinWidth="200" Value="{x:Bind ViewModel.CooldownMinutes, Mode=TwoWay}"/>
-                                <TextBlock Style="{StaticResource FineText}" Text="{l:Text Zh='等待时间结束后，亮度将在两分钟内逐渐回到日程目标。', En='Brightness eases back to the schedule over two minutes after the hold ends.'}"/>
                                 <Button Content="{l:Text Zh='保存日程', En='Save schedule'}" Command="{x:Bind ViewModel.SaveScheduleCommand}" Style="{StaticResource AccentButtonStyle}"/>
                                 <TextBlock Style="{StaticResource FineText}" Text="{x:Bind ViewModel.ScheduleFeedback, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>

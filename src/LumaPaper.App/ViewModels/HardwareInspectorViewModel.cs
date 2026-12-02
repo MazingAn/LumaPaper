@@ -62,8 +62,13 @@ public partial class HardwareInspectorViewModel : ObservableObject
     public string OffsetLabel => FormatOffset(Offset);
     public string FormatOffset(double value) => value.ToString("+0;-0;0") + "%";
 
-    public bool IsSolarMode => _coordinator.Config.ActiveMode == AdaptationMode.SolarSchedule;
-    public bool IsManualMode => !IsSolarMode;
+    private DisplayIdentity? SelectedHardware => SelectedDisplay is { } choice ? _coordinator.Displays.GetValueOrDefault(choice.DisplayId) : null;
+    public bool CanSetMode => SelectedHardware is { IsControlSuspended: false } d && d.ActiveProtocol != BrightnessProtocol.Unavailable &&
+        !(d.IsHdrActive && d.ActiveProtocol == BrightnessProtocol.SoftwareGamma);
+    public bool CanUseAuto => CanSetMode && SelectedHardware?.RequiresExplicitControl != true;
+    public bool CanCalibrate => SelectedHardware is { IsControlSuspended: false, IsHdrActive: false };
+    public bool IsSolarMode => SelectedDisplay is { } choice && _coordinator.GetDisplayState(choice.DisplayId) == CoordinatorState.SolarTracking;
+    public bool IsManualMode => HasDisplay && !IsSolarMode;
 
     public Task FinishPendingChangesAsync() => Task.WhenAll(ApplyOffsetCommand.ExecutionTask ?? Task.CompletedTask,
         SelectModeCommand.ExecutionTask ?? Task.CompletedTask, RefreshCommand.ExecutionTask ?? Task.CompletedTask,
@@ -71,7 +76,6 @@ public partial class HardwareInspectorViewModel : ObservableObject
 
     [ObservableProperty] private TimeSpan _sunrise;
     [ObservableProperty] private TimeSpan _sunset;
-    [ObservableProperty] private double _cooldownMinutes;
     [ObservableProperty] private string _scheduleFeedback = "";
     [ObservableProperty] private string _errorMessage = "";
     [ObservableProperty] private bool _hasError;
@@ -112,7 +116,6 @@ public partial class HardwareInspectorViewModel : ObservableObject
         var times = SolarScheduleEngine.ResolveSunTimes(DateTime.Today, coordinator.Config.SolarLocation);
         Sunrise = times.Sunrise.ToTimeSpan();
         Sunset = times.Sunset.ToTimeSpan();
-        CooldownMinutes = coordinator.Config.OverrideCooldownMinutes;
         RefreshTelemetry();
     }
 
@@ -147,12 +150,15 @@ public partial class HardwareInspectorViewModel : ObservableObject
         }
 
         UpdateSelectedTelemetry();
-        OnPropertyChanged(nameof(IsSolarMode));
-        OnPropertyChanged(nameof(IsManualMode));
     }
 
     private void UpdateSelectedTelemetry()
     {
+        OnPropertyChanged(nameof(IsSolarMode));
+        OnPropertyChanged(nameof(IsManualMode));
+        OnPropertyChanged(nameof(CanSetMode));
+        OnPropertyChanged(nameof(CanUseAuto));
+        OnPropertyChanged(nameof(CanCalibrate));
         if (SelectedDisplay == null ||
             !_coordinator.Displays.TryGetValue(SelectedDisplay.DisplayId, out var display) ||
             !_coordinator.Profiles.TryGetValue(SelectedDisplay.DisplayId, out var profile))
@@ -182,7 +188,7 @@ public partial class HardwareInspectorViewModel : ObservableObject
             Luminance = display.MaxLuminanceNits > 0 ? $"{display.MaxLuminanceNits} nit" : unknown,
             Gamma = display.NativeGamma?.ToString("0.##") ?? unknown,
             Baseline = $"{profile.HardwareDefaultBrightness}%",
-            Status = profile.LastApplyFailed ? T("上次应用失败", "Last apply failed") : T("已连接", "Connected"),
+            Status = display.IsControlSuspended ? T("等待稳定连接", "Waiting for a stable connection") : display.RequiresExplicitControl ? T("仅手动控制", "Manual controls only") : profile.LastApplyFailed ? T("上次应用失败", "Last apply failed") : T("已连接", "Connected"),
             Connection = display.ConnectionType switch
             {
                 "Internal (eDP/LVDS)" => T("内置 eDP/LVDS", "Internal eDP/LVDS"),
@@ -198,17 +204,19 @@ public partial class HardwareInspectorViewModel : ObservableObject
             Hdr = display.IsHdrActive ? T("HDR 已启用", "HDR on")
                 : display.IsHdrCapable ? T("支持 HDR，当前为 SDR", "HDR capable · SDR active") : "SDR",
             Brightness = $"{profile.CurrentBrightness}%",
-            Paper = profile.PaperWhiteEnabled
-                ? display.IsHdrActive ? T("HDR 下暂停", "Paused in HDR") : T("已启用", "Enabled")
-                : T("已关闭", "Off"),
+            Paper = display.IsHdrActive ? T("HDR · 系统白点", "HDR · System white") :
+                !profile.PaperWhiteEnabled ? T("显示器原生白点", "Native display white") :
+                (profile.ManualWhitePointKelvin ?? paper?.Kelvin) is int k ? $"{k} K" : "—",
             Ramp = GetRampPreview(display, profile, paper)
         };
 
-        if (_offsetDisplayId != display.DisplayId || profile.UserOffset != _lastOffset)
+        int floor = display.ActiveProtocol == BrightnessProtocol.SoftwareGamma ? PaperWhiteMapper.MinSoftwareBrightness : 0;
+        int minOffset = Math.Max(floor - profile.HardwareDefaultBrightness, Math.Min(-20, profile.UserOffset));
+        if (_offsetDisplayId != display.DisplayId || profile.UserOffset != _lastOffset || MinimumOffset != minOffset)
         {
             _offsetDisplayId = display.DisplayId;
             _lastOffset = profile.UserOffset;
-            MinimumOffset = Math.Max(-profile.HardwareDefaultBrightness, Math.Min(-20, _lastOffset));
+            MinimumOffset = minOffset;
             MaximumOffset = Math.Min(100 - profile.HardwareDefaultBrightness, Math.Max(20, _lastOffset));
             Offset = Math.Clamp(_lastOffset, MinimumOffset, MaximumOffset);
         }
@@ -222,9 +230,7 @@ public partial class HardwareInspectorViewModel : ObservableObject
 
         bool software = display.ActiveProtocol == BrightnessProtocol.SoftwareGamma;
         GammaRamp? ramp = null;
-        if (profile.PaperWhiteEnabled && paper != null)
-            ramp = PaperWhiteMapper.BuildGammaRamp(paper.Kelvin, paper.LuminanceScale, software ? profile.CurrentBrightness : null);
-        else if (_coordinator.GetScheduledKelvin(display.DisplayId) is int kelvin)
+        if (profile.PaperWhiteEnabled && (profile.ManualWhitePointKelvin ?? paper?.Kelvin) is int kelvin)
             ramp = PaperWhiteMapper.BuildGammaRamp(kelvin, 1, software ? profile.CurrentBrightness : null);
         else if (software)
             ramp = PaperWhiteMapper.BuildSoftwareBrightnessRamp(profile.CurrentBrightness);
@@ -236,7 +242,7 @@ public partial class HardwareInspectorViewModel : ObservableObject
             $"{(int)Math.Round(point.Index * 100.0 / 255),3}%  {point.Red,5} {point.Green,5} {point.Blue,5}"));
     }
 
-    private bool CanApplyOffset() => SelectedDisplay is { } selected &&
+    private bool CanApplyOffset() => CanSetMode && SelectedDisplay is { } selected &&
         _coordinator.Displays.TryGetValue(selected.DisplayId, out var display) &&
         !(display.IsHdrActive && display.ActiveProtocol == BrightnessProtocol.SoftwareGamma) &&
         (int)Math.Round(Offset) != _lastOffset;
@@ -254,8 +260,9 @@ public partial class HardwareInspectorViewModel : ObservableObject
     private async Task SelectModeAsync(string mode)
     {
         var requested = mode == "Solar" ? AdaptationMode.SolarSchedule : AdaptationMode.Manual;
-        if (_coordinator.Config.ActiveMode != requested)
-            await RunAsync(() => _coordinator.SetAdaptationModeAsync(requested));
+        if (SelectedDisplay is not { } selected || !CanSetMode || (requested == AdaptationMode.SolarSchedule && !CanUseAuto)) return;
+        if (IsSolarMode != (requested == AdaptationMode.SolarSchedule))
+            await RunAsync(() => _coordinator.SetDisplayModeAsync(selected.DisplayId, requested));
     }
 
     [RelayCommand]
@@ -271,22 +278,15 @@ public partial class HardwareInspectorViewModel : ObservableObject
             return;
         }
 
-        if (!double.IsFinite(CooldownMinutes) || CooldownMinutes != Math.Round(CooldownMinutes) || CooldownMinutes is < 1 or > 1440)
-        {
-            ScheduleFeedback = T("请输入 1 至 1440 之间的整分钟数。", "Enter a whole number from 1 to 1440 minutes.");
-            return;
-        }
-
         await RunAsync(async () =>
         {
-            await _coordinator.SetScheduleAsync(TimeOnly.FromTimeSpan(Sunrise), TimeOnly.FromTimeSpan(Sunset), (int)CooldownMinutes);
+            await _coordinator.SetScheduleAsync(TimeOnly.FromTimeSpan(Sunrise), TimeOnly.FromTimeSpan(Sunset), _coordinator.Config.OverrideCooldownMinutes);
             ScheduleFeedback = T("日程已保存", "Schedule saved");
         });
     }
 
     partial void OnSunriseChanged(TimeSpan value) => ScheduleFeedback = "";
     partial void OnSunsetChanged(TimeSpan value) => ScheduleFeedback = "";
-    partial void OnCooldownMinutesChanged(double value) => ScheduleFeedback = "";
 
     private async Task RunAsync(Func<Task> action)
     {

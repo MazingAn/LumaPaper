@@ -86,6 +86,7 @@ public sealed partial class HardwareInspectorWindow : Window
         HardwareDetails.Visibility = HardwareSection.Visibility;
         RefreshButton.Visibility = HardwareSection.Visibility;
         ModeSection.Visibility = hardware || modes ? Visibility.Visible : Visibility.Collapsed;
+        ModeTarget.Visibility = modes ? Visibility.Visible : Visibility.Collapsed;
         EditScheduleButton.Visibility = modes ? Visibility.Visible : Visibility.Collapsed;
         TimingSection.Visibility = timing ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
@@ -93,7 +94,7 @@ public sealed partial class HardwareInspectorWindow : Window
         PageHeading.Text = item.Content.ToString();
         PageDescription.Text = hardware ? T("显示器规格与当前设置", "Monitor specifications and active settings")
             : modes ? T("选择如何调节亮度", "Choose how brightness is controlled")
-            : timing ? T("设置本地日出、日落及手动调节保持时间", "Set local sun times and the manual override duration")
+            : timing ? T("设置自动亮度共用的本地日出、日落时间", "Set the local sun times used by displays in Auto mode")
             : T("界面语言与全局快捷键", "Display language and global shortcuts");
         ContentScroller.ChangeView(null, 0, null, true);
         if (Navigator.DisplayMode != NavigationViewDisplayMode.Expanded)

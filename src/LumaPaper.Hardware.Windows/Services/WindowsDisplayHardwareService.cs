@@ -20,7 +20,6 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
     private readonly DisplayTopologyWatcher? _topologyWatcher;
     private volatile Dictionary<string, DisplayEntry> _displays = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> _preferredVcp = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, int> _softwareBrightness = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly BrightnessWriter _writer;
     private bool _disposed;
@@ -53,6 +52,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 
             var monitors = EnumerateHMonitors();
             var configPaths = QueryActiveDisplayPaths();
+            var previousEntries = _displays.Values;
             var entries = new List<DisplayEntry>(monitors.Count);
 
             foreach (var (hMonitor, gdiDeviceName, primary, resolution) in monitors)
@@ -66,8 +66,8 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 
                 bool isInternal = pathMeta?.OutputTechnology is OutputTechnologyInternal or 6 or 11 or 13;
                 bool sharedSource = pathMeta?.SharedSource == true;
-                bool ddcSupported = !sharedSource && GetDdcBrightness(hMonitor).HasValue;
-                var wmiPanel = isInternal && !sharedSource ? FindWmiPanel(pathMeta?.MonitorDevicePath) : null;
+                string? targetPath = pathMeta?.MonitorDevicePath;
+                bool suspended = sharedSource || string.IsNullOrWhiteSpace(targetPath);
                 bool isHdrActive = _colorService.IsHdrActive(gdiDeviceName);
 
                 string mfg = edid?.ManufacturerCode ?? "UNK";
@@ -76,12 +76,18 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                 string model = edid is not null && edid.ModelName != "Generic Monitor" ? edid.ModelName
                     : !string.IsNullOrWhiteSpace(pathMeta?.FriendlyName) ? pathMeta.FriendlyName : gdiDeviceName;
 
-                string devicePath = string.IsNullOrWhiteSpace(pathMeta?.MonitorDevicePath)
-                    ? gdiDeviceName : pathMeta.MonitorDevicePath;
+                string devicePath = string.IsNullOrWhiteSpace(targetPath) ? gdiDeviceName : targetPath;
                 string portHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(devicePath.ToUpperInvariant())))[..16];
                 string displayId = !string.IsNullOrEmpty(serialHash)
                     ? $"{mfg}-{prod}-{serialHash}"
                     : $"{mfg}-{prod}-port-{portHash}";
+
+                var previous = suspended ? null : previousEntries.FirstOrDefault(e =>
+                    SamePanel(e.DevicePath, e.Identity, targetPath!, mfg, prod, serialHash));
+                bool ddcSupported = !suspended &&
+                    (GetDdcBrightness(hMonitor, _preferredVcp.GetValueOrDefault(previous?.Identity.DisplayId ?? displayId)).HasValue ||
+                     previous?.Identity.DdcSupported == true);
+                var wmiPanel = isInternal && !suspended ? FindWmiPanel(targetPath) ?? previous?.Wmi : null;
 
                 var identity = new DisplayIdentity
                 {
@@ -101,11 +107,13 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                     MaxHorizontalCm = edid?.MaxHorizontalCm ?? 0,
                     MaxVerticalCm = edid?.MaxVerticalCm ?? 0,
                     ConnectionType = FormatConnectionType(pathMeta?.OutputTechnology ?? uint.MaxValue),
+                    IsControlSuspended = suspended,
+                    RequiresExplicitControl = !suspended && edid is null,
                     DdcSupported = ddcSupported,
                     WmiSupported = wmiPanel is not null
                 };
 
-                entries.Add(new DisplayEntry(hMonitor, identity, portHash, wmiPanel, sharedSource));
+                entries.Add(new DisplayEntry(hMonitor, identity, portHash, targetPath, wmiPanel));
             }
 
             var newMap = new Dictionary<string, DisplayEntry>(StringComparer.OrdinalIgnoreCase);
@@ -132,7 +140,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!_displays.TryGetValue(displayId, out var entry) || entry.SharedSource)
+            if (!_displays.TryGetValue(displayId, out var entry) || !IsCurrentTarget(entry))
             {
                 return null;
             }
@@ -147,7 +155,8 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
                 return GetWmiBrightness(entry.Wmi);
             }
 
-            return _softwareBrightness.TryGetValue(displayId, out int sw) ? sw : null;
+            // A GDI table or a previous software request is not a hardware backlight reading.
+            return null;
         }, cancellationToken);
     }
 
@@ -185,7 +194,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 
     private bool ApplyBrightnessCore(string displayId, int brightnessPercent)
     {
-        if (!_displays.TryGetValue(displayId, out var entry) || entry.SharedSource)
+        if (!_displays.TryGetValue(displayId, out var entry) || !IsCurrentTarget(entry))
         {
             return false;
         }
@@ -203,9 +212,32 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
 
         if (_colorService.IsHdrActive(entry.Identity.GdiDeviceName)) return false;
         var ramp = PaperWhiteMapper.BuildSoftwareBrightnessRamp(brightnessPercent);
-        bool applied = _colorService.ApplyDimmingRamp(entry.Identity.GdiDeviceName, ramp);
-        if (applied) _softwareBrightness[displayId] = brightnessPercent;
-        return applied;
+        return _colorService.ApplyDimmingRamp(entry.Identity.GdiDeviceName, ramp);
+    }
+
+    internal static bool SamePanel(string? previousPath, DisplayIdentity previous, string currentPath,
+        string manufacturer, string product, string serial) =>
+        !previous.IsControlSuspended && !string.IsNullOrWhiteSpace(currentPath) &&
+        string.Equals(previousPath, currentPath, StringComparison.OrdinalIgnoreCase) &&
+        previous.ManufacturerCode == manufacturer && previous.ProductCode == product && previous.SerialNumberHash == serial;
+
+    public bool IsCurrentTarget(DisplayIdentity display) =>
+        !_disposed && _displays.TryGetValue(display.DisplayId, out var entry) &&
+        string.Equals(entry.Identity.GdiDeviceName, display.GdiDeviceName, StringComparison.OrdinalIgnoreCase) &&
+        IsCurrentTarget(entry);
+
+    private static bool IsCurrentTarget(DisplayEntry entry)
+    {
+        if (entry.Identity.IsControlSuspended || string.IsNullOrWhiteSpace(entry.DevicePath)) return false;
+        var info = new MONITORINFOEX { cbSize = (uint)Marshal.SizeOf<MONITORINFOEX>() };
+        if (!User32Interop.GetMonitorInfo(entry.HMonitor, ref info) ||
+            !string.Equals(info.szDevice, entry.Identity.GdiDeviceName, StringComparison.OrdinalIgnoreCase) ||
+            !QueryActiveDisplayPaths().TryGetValue(info.szDevice, out var path) || path.SharedSource ||
+            !string.Equals(path.MonitorDevicePath, entry.DevicePath, StringComparison.OrdinalIgnoreCase)) return false;
+        // DISPLAYn and an HMONITOR can both be reused before the debounced topology event arrives.
+        var edid = EdidParser.TryReadForDevicePath(path.MonitorDevicePath);
+        return SamePanel(entry.DevicePath, entry.Identity, path.MonitorDevicePath,
+            edid?.ManufacturerCode ?? "UNK", edid?.ProductCode ?? "0000", edid?.SerialNumberHash ?? string.Empty);
     }
 
     private static List<(nint HMonitor, string GdiDeviceName, bool Primary, string Resolution)> EnumerateHMonitors()
@@ -449,7 +481,7 @@ public sealed class WindowsDisplayHardwareService : IDisplayHardwareService
         _ => "Unknown"
     };
 
-    private sealed record DisplayEntry(nint HMonitor, DisplayIdentity Identity, string PortHash, WmiPanel? Wmi, bool SharedSource);
+    private sealed record DisplayEntry(nint HMonitor, DisplayIdentity Identity, string PortHash, string? DevicePath, WmiPanel? Wmi);
     private sealed record WmiPanel(string InstanceName, byte[] Levels);
     private sealed record DisplayPathMetadata(uint OutputTechnology, string FriendlyName, string MonitorDevicePath, string? PixelResolution, bool SharedSource);
 }

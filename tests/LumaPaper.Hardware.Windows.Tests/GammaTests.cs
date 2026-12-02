@@ -107,4 +107,44 @@ public class GammaTests
         service.Dispose();
         Assert.Equal(before.Blue, current.Blue);
     }
+
+    [Theory]
+    [InlineData("serial A", 2)]
+    [InlineData("serial B", 1)]
+    public void EdidLossDefersRestorationUntilSamePhysicalPanelIsConfirmed(string nextSerial, int expectedWrites)
+    {
+        string? serial = "serial A";
+        var current = Ramp(100);
+        int writes = 0;
+        using var service = new WindowsGammaColorService(_ => new("same PnP path", false, serial), _ => current,
+            (_, ramp) => { writes++; current = ramp; return true; });
+        Assert.True(service.ApplyGammaRamp("DISPLAY1", Ramp(70)));
+        serial = null;
+        Assert.NotNull(service.GetNativeSnapshot("DISPLAY1"));
+        Assert.False(service.ResetToNative("DISPLAY1"));
+        Assert.Equal(1, writes);
+        serial = nextSerial;
+        Assert.True(service.ResetToNative("DISPLAY1"));
+        Assert.Equal(expectedWrites, writes);
+    }
+
+    [Fact]
+    public void RepeatingAnAcknowledgedQuantizedLutDoesNotWriteAgain()
+    {
+        int writes = 0;
+        var current = Ramp(100);
+        var requested = Ramp(72);
+        using var service = new WindowsGammaColorService(_ => new("A", false), _ => current,
+            (_, ramp) =>
+            {
+                writes++;
+                current = GammaRamp.CreateIdentity();
+                for (int i = 0; i < GammaRamp.EntryCount; i++)
+                    current.Blue[i] = (ushort)(ramp.Blue[i] / 257 * 257);
+                return true;
+            });
+        Assert.True(service.ApplyGammaRamp("DISPLAY1", requested));
+        Assert.True(service.ApplyGammaRamp("DISPLAY1", requested));
+        Assert.Equal(1, writes);
+    }
 }

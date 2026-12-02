@@ -1,10 +1,30 @@
 using LumaPaper.Hardware.Windows.Services;
+using LumaPaper.Core.Models;
 using Xunit;
 
 namespace LumaPaper.Hardware.Windows.Tests;
 
 public class BrightnessTests
 {
+    [Theory]
+    [InlineData("path-A", "AUS", "34FA", "001", false, true)]
+    [InlineData("path-a", "AUS", "34FA", "001", false, true)]
+    [InlineData("path-B", "AUS", "34FA", "001", false, false)]
+    [InlineData("path-A", "AUS", "34FA", "002", false, false)]
+    [InlineData("path-A", "UNK", "0000", "", false, false)]
+    [InlineData("path-A", "AUS", "34FA", "001", true, false)]
+    [InlineData("", "AUS", "34FA", "001", false, false)]
+    public void DdcCapabilityCanOnlySurviveATransientReadFailureOnTheSamePanel(
+        string path, string manufacturer, string product, string serial, bool previouslySuspended, bool canReuse)
+    {
+        var previous = new DisplayIdentity
+        {
+            DisplayId = "AUS-34FA-001", GdiDeviceName = "DISPLAY1", ManufacturerCode = "AUS",
+            ProductCode = "34FA", SerialNumberHash = "001", IsControlSuspended = previouslySuspended
+        };
+        Assert.Equal(canReuse, WindowsDisplayHardwareService.SamePanel("path-A", previous, path, manufacturer, product, serial));
+    }
+
     [Fact]
     public void SuccessfulDriverReturnWithUnchangedReadbackIsRejected()
     {

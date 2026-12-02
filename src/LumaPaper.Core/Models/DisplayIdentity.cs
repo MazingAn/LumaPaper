@@ -29,7 +29,10 @@ public sealed record DisplayIdentity
     public bool DdcSupported { get; init; }
     public bool WmiSupported { get; init; }
     public bool HardwareWriteRejected { get; init; }
+    public bool IsControlSuspended { get; init; }
+    public bool RequiresExplicitControl { get; init; }
     public BrightnessProtocol ActiveProtocol =>
+        IsControlSuspended ? BrightnessProtocol.Unavailable :
         HardwareWriteRejected ? BrightnessProtocol.SoftwareGamma :
         DdcSupported ? BrightnessProtocol.DdcCi :
         WmiSupported ? BrightnessProtocol.Wmi :

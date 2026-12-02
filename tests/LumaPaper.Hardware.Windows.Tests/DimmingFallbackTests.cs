@@ -26,6 +26,48 @@ public class DimmingFallbackTests
         public void Dispose() => Disposed = true;
     }
 
+    [Fact]
+    public void WhitePointComposesWithExternalDimmingAndNeutralRestoresIt()
+    {
+        var baseline = NonlinearIcc();
+        for (int i = 0; i < GammaRamp.EntryCount; i++)
+            baseline.Red[i] = (ushort)(baseline.Red[i] / 2);
+        var current = baseline;
+        int writes = 0;
+        using var service = new WindowsGammaColorService(_ => new("A", false), _ => current,
+            (_, ramp) => { writes++; current = ramp; return true; });
+        Assert.True(service.ApplyDimmingRamp("A", PaperWhiteMapper.BuildGammaRamp(4900, 1)));
+        Assert.Equal(baseline.Red, current.Red);
+        Assert.True(current.Blue[128] < baseline.Blue[128]);
+        Assert.True(service.ApplyDimmingRamp("A", PaperWhiteMapper.BuildGammaRamp(4900, 1)));
+        Assert.Equal(1, writes);
+        Assert.True(service.ApplyDimmingRamp("A", GammaRamp.CreateIdentity()));
+        Assert.Equal(baseline.Red, current.Red);
+        Assert.Equal(baseline.Blue, current.Blue);
+        Assert.Equal(baseline.Green, current.Green);
+        service.Dispose();
+        Assert.Equal(2, writes);
+    }
+
+    [Fact]
+    public void LaterExternalChangeBecomesNewBaselineWithoutStackingSoftwareDimming()
+    {
+        var current = NonlinearIcc();
+        using var service = new WindowsGammaColorService(_ => new("A", false), _ => current,
+            (_, ramp) => { current = ramp; return true; });
+        Assert.True(service.ApplyDimmingRamp("A", PaperWhiteMapper.BuildSoftwareBrightnessRamp(80)));
+
+        var external = current = NonlinearIcc();
+        external.Red[^1] = 32000;
+        Assert.Equal(32000, service.GetNativeSnapshot("A")!.Red[^1]);
+        Assert.True(service.ApplyDimmingRamp("A", PaperWhiteMapper.BuildSoftwareBrightnessRamp(75)));
+        Assert.InRange((int)current.Red[^1], 23999, 24001);
+        Assert.True(service.ApplyDimmingRamp("A", PaperWhiteMapper.BuildSoftwareBrightnessRamp(50)));
+        Assert.InRange((int)current.Red[^1], 15999, 16001);
+        Assert.True(service.ResetToNative("A"));
+        Assert.Equal(external.Red, current.Red);
+    }
+
     [Theory]
     [InlineData(4900, .73, 218)]
     [InlineData(5500, .78, 215)]
@@ -39,7 +81,7 @@ public class DimmingFallbackTests
         using var service = new WindowsGammaColorService(device => new(device, false),
             device => device == "A" ? current : other,
             (device, ramp) => { Assert.Equal("A", device); attempts++; if (ramp.Red[^1] > 30000) current = ramp; return true; },
-            (device, target) => { Assert.Equal("A", device); Assert.Equal("A", target); return layer; });
+            (device, target) => { Assert.Equal("A", device); Assert.Equal("A", target.TargetPath); return layer; });
         var requested = PaperWhiteMapper.BuildGammaRamp(kelvin, scale, 20);
         Assert.True(service.ApplyDimmingRamp("A", requested));
         Assert.Equal(alpha, layer.Alpha);

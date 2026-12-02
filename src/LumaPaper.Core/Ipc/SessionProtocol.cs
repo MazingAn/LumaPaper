@@ -15,7 +15,7 @@ internal enum PacketKind { Request, Response, Update, Intent, IntentAck, Cancel 
 internal enum Operation
 {
     Hello, Refresh, Brightness, Adjust, Reset, Mode, Paper, SavePaper, DeletePaper, SaveConfig,
-    Language, Schedule, Evaluate, Select, Exit, Detach
+    Language, Schedule, Evaluate, Select, Exit, Detach, DisplayMode, WhitePoint
 }
 
 internal sealed record SessionRequest(Operation Operation, string? DisplayId = null, int Number = 0,

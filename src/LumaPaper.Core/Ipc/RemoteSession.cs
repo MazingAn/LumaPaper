@@ -60,8 +60,7 @@ public sealed class RemoteSession(string? pipeName = null) : IAdaptationSession,
     public CoordinatorState GetDisplayState(string displayId)
     {
         var view = _view;
-        return view.Screens.GetValueOrDefault(displayId)?.State ?? (view.Snapshot.Config.ActiveMode == AdaptationMode.SolarSchedule
-            ? CoordinatorState.SolarTracking : CoordinatorState.Manual);
+        return view.Screens.GetValueOrDefault(displayId)?.State ?? CoordinatorState.Manual;
     }
 
     public event EventHandler? StateChanged;
@@ -193,6 +192,10 @@ public sealed class RemoteSession(string? pipeName = null) : IAdaptationSession,
         => RequestAsync(new(Operation.Reset, displayId), cancellationToken);
     public Task SetAdaptationModeAsync(AdaptationMode mode, CancellationToken cancellationToken = default)
         => RequestAsync(new(Operation.Mode, Mode: mode), cancellationToken);
+    public Task SetDisplayModeAsync(string displayId, AdaptationMode mode, CancellationToken cancellationToken = default)
+        => RequestAsync(new(Operation.DisplayMode, displayId, Mode: mode), cancellationToken);
+    public Task SetManualWhitePointAsync(string displayId, int? kelvin, CancellationToken cancellationToken = default)
+        => RequestAsync(new(Operation.WhitePoint, displayId, Number: kelvin ?? 0, Flag: kelvin.HasValue), cancellationToken);
     public Task SetPaperWhiteAsync(string displayId, bool enabled, string? paperProfileId = null, CancellationToken cancellationToken = default)
         => RequestAsync(new(Operation.Paper, displayId, Flag: enabled, Text: paperProfileId), cancellationToken);
     public Task SavePaperProfileAsync(PaperWhiteProfile profile, CancellationToken cancellationToken = default)

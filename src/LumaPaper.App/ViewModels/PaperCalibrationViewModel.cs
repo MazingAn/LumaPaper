@@ -11,7 +11,7 @@ using Windows.UI;
 
 namespace LumaPaper.App.ViewModels;
 
-public sealed record CalibrationPreset(PaperWhiteProfile? Profile, string Name, string Detail);
+public sealed record CalibrationPreset(PaperWhiteProfile? Profile, string Name, string Detail, bool IsNative = false);
 
 public partial class PaperCalibrationViewModel : ObservableObject
 {
@@ -20,8 +20,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
     private string? _displayId;
     private (double R, double G, double B) _currentWhite = (1, 1, 1);
-    private int? _scheduledKelvin;
-    private string _modeDescription = string.Empty;
+    private int? _lastDirectKelvin;
     private bool _loadingEditor;
     private bool _tracking;
 
@@ -29,21 +28,17 @@ public partial class PaperCalibrationViewModel : ObservableObject
     [ObservableProperty] private CalibrationPreset? _selectedPreset;
     [ObservableProperty] private string _profileName = string.Empty;
     [ObservableProperty] private double _kelvin = 6500;
-    [ObservableProperty] private double _luminancePercent = 100;
     [ObservableProperty] private string _currentDescription = string.Empty;
     [ObservableProperty] private string _targetDescription = string.Empty;
     [ObservableProperty] private string _monitorName = string.Empty;
-    [ObservableProperty] private bool _hasDisplay;
+    [ObservableProperty] private bool _canEdit;
     [ObservableProperty] private Visibility _hdrNoticeVisibility = Visibility.Collapsed;
     [ObservableProperty] private Visibility _deleteVisibility = Visibility.Collapsed;
     [ObservableProperty] private SolidColorBrush _previewBrush = new(Microsoft.UI.Colors.White);
     [ObservableProperty] private string _status = string.Empty;
 
-    public string KelvinLabel => UsesModeWhite ? (_scheduledKelvin is int k ? $"{k} K" : "—") : $"{Kelvin:0} K";
-    public string LuminanceLabel => $"{LuminancePercent:0}%";
-    private int ModeSliderKelvin => _scheduledKelvin is int k ? (int)Math.Round(k / 50.0) * 50 : 6500;
-    private bool UsesModeWhite => SelectedPreset?.Profile is null && Kelvin == ModeSliderKelvin &&
-                                  LuminancePercent == 100 && string.IsNullOrWhiteSpace(ProfileName);
+    private bool UsesNativeWhite => SelectedPreset?.IsNative == true;
+    public string KelvinLabel => UsesNativeWhite ? UiLanguage.T("原生", "Native") : $"{Kelvin:0} K";
 
     public PaperCalibrationViewModel(IAdaptationSession coordinator) => _coordinator = coordinator;
 
@@ -59,19 +54,21 @@ public partial class PaperCalibrationViewModel : ObservableObject
             Presets.Add(new(profile, UiLanguage.PaperProfileName(profile), $"{profile.Kelvin} K"));
         }
 
-        var modeWhite = new CalibrationPreset(null, UiLanguage.T("退出纸白", "Turn off paper white"), UiLanguage.T("当前模式", "Mode white"));
-        Presets.Add(modeWhite);
+        var direct = new CalibrationPreset(null, UiLanguage.T("自定义色温", "Custom temperature"), "");
+        var native = new CalibrationPreset(null, UiLanguage.T("原生白点", "Native white"), UiLanguage.T("关闭", "Off"), true);
+        Presets.Add(direct);
+        Presets.Add(native);
         RefreshDisplayState();
-        var activeId = displayId is not null && _coordinator.Profiles.TryGetValue(displayId, out var p) && p.PaperWhiteEnabled ? p.ActivePaperProfileId : null;
-        SelectedPreset = Presets.FirstOrDefault(item => item.Profile?.Id == activeId) ?? modeWhite;
+        var settings = displayId is null ? null : _coordinator.Profiles.GetValueOrDefault(displayId);
+        SelectedPreset = settings?.PaperWhiteEnabled != true ? native : settings.ManualWhitePointKelvin.HasValue ? direct :
+            Presets.FirstOrDefault(item => item.Profile?.Id == settings.ActivePaperProfileId) ?? native;
     }
 
     public void RefreshLanguage()
     {
-        var selectedId = SelectedPreset?.Profile?.Id;
+        var selected = SelectedPreset;
         var name = ProfileName;
         var kelvin = Kelvin;
-        var luminance = LuminancePercent;
         var deleted = _pendingDeletions.ToArray();
         LoadProfiles(_displayId);
         foreach (string id in deleted)
@@ -81,9 +78,8 @@ public partial class PaperCalibrationViewModel : ObservableObject
             _pendingDeletions.Add(id);
             Presets.Remove(choice);
         }
-        SelectedPreset = Presets.FirstOrDefault(p => p.Profile?.Id == selectedId) ?? Presets.Last();
+        SelectedPreset = Presets.FirstOrDefault(p => p.Profile?.Id == selected?.Profile?.Id && p.IsNative == selected?.IsNative) ?? Presets.Last();
         Kelvin = kelvin;
-        LuminancePercent = luminance;
         ProfileName = name;
     }
 
@@ -109,14 +105,11 @@ public partial class PaperCalibrationViewModel : ObservableObject
 
     private void RefreshDisplayState()
     {
-        bool followingMode = UsesModeWhite;
         _currentWhite = (1, 1, 1);
-        _scheduledKelvin = null;
-        _modeDescription = UiLanguage.T("原生白点", "Native white");
         if (_displayId is null || !_coordinator.Displays.TryGetValue(_displayId, out var display) ||
             !_coordinator.Profiles.TryGetValue(_displayId, out var settings))
         {
-            HasDisplay = false;
+            CanEdit = false;
             MonitorName = string.Empty;
             HdrNoticeVisibility = Visibility.Collapsed;
             CurrentDescription = "—";
@@ -125,80 +118,68 @@ public partial class PaperCalibrationViewModel : ObservableObject
             return;
         }
 
-        if (!HasDisplay) Status = string.Empty;
-        HasDisplay = true;
+        bool hdr = settings.HdrActive || display.IsHdrActive;
+        bool editable = !hdr && !display.IsControlSuspended;
+        if (editable && !CanEdit) Status = string.Empty;
+        CanEdit = editable;
         MonitorName = display.EdidModel;
-        HdrNoticeVisibility = settings.HdrActive ? Visibility.Visible : Visibility.Collapsed;
+        HdrNoticeVisibility = hdr ? Visibility.Visible : Visibility.Collapsed;
+        _lastDirectKelvin = settings.ManualWhitePointKelvin;
         var active = _coordinator.PaperProfiles.FirstOrDefault(item => item.Id == settings.ActivePaperProfileId);
-        _scheduledKelvin = settings.HdrActive ? null : _coordinator.GetScheduledKelvin(_displayId);
-        if (_scheduledKelvin is int k) _modeDescription = UiLanguage.T($"太阳日程 · {k} K", $"Solar · {k} K");
-        if (settings.HdrActive)
+        int? applied = _lastDirectKelvin ?? active?.Kelvin;
+        if (hdr) CurrentDescription = UiLanguage.T("HDR · 系统白点", "HDR · System white");
+        else if (display.IsControlSuspended)
         {
-            CurrentDescription = _modeDescription = UiLanguage.T("HDR · 系统白点", "HDR · System white");
+            Status = UiLanguage.T("显示器连接变化，控制已暂停。", "Controls paused while the display connection changes.");
+            CurrentDescription = "—";
         }
-        else if (settings.LastApplyFailed)
+        else if (settings.LastApplyFailed) CurrentDescription = UiLanguage.T("驱动未确认当前白点", "Current white unconfirmed");
+        else if (settings.PaperWhiteEnabled && applied is int kelvin)
         {
-            CurrentDescription = UiLanguage.T("驱动未确认当前白点", "Current white unconfirmed");
+            _currentWhite = PaperWhiteMapper.KelvinToRgbMultipliers(kelvin);
+            CurrentDescription = $"{kelvin} K";
         }
-        else if (settings.PaperWhiteEnabled && active is not null)
-        {
-            _currentWhite = GetWhite(active.Kelvin, active.LuminanceScale);
-            CurrentDescription = $"{active.Kelvin} K · {active.LuminanceScale * 100:0}%";
-        }
-        else if (_scheduledKelvin is int solar)
-        {
-            _currentWhite = GetWhite(solar, 1);
-            CurrentDescription = _modeDescription;
-        }
-        else
-        {
-            CurrentDescription = UiLanguage.T($"原生 · 亮度 {settings.CurrentBrightness}%", $"Native · Brightness {settings.CurrentBrightness}%");
-        }
-
-        if (followingMode) Kelvin = ModeSliderKelvin;
+        else CurrentDescription = UiLanguage.T("显示器原生白点", "Native display white");
         RefreshPreview();
     }
 
     partial void OnSelectedPresetChanged(CalibrationPreset? value)
     {
-        if (value is null) return;
+        if (value is null || _loadingEditor) return;
         var profile = value.Profile;
         _loadingEditor = true;
-        Kelvin = Math.Clamp(profile?.Kelvin ?? ModeSliderKelvin, PaperWhiteMapper.MinKelvin, PaperWhiteMapper.MaxKelvin);
-        LuminancePercent = Math.Round(Math.Clamp(profile?.LuminanceScale ?? 1,
-            PaperWhiteMapper.MinLuminanceScale, PaperWhiteMapper.MaxLuminanceScale) * 100);
+        Kelvin = Math.Clamp(profile?.Kelvin ?? (value.IsNative ? 6500 : _lastDirectKelvin ?? 6500),
+            PaperWhiteMapper.MinKelvin, PaperWhiteMapper.MaxKelvin);
         ProfileName = profile is { IsBuiltIn: false } ? profile.Name : string.Empty;
         DeleteVisibility = profile is { IsBuiltIn: false } ? Visibility.Visible : Visibility.Collapsed;
         _loadingEditor = false;
         RefreshPreview();
     }
 
-    partial void OnKelvinChanged(double value) => RefreshPreview();
-    partial void OnLuminancePercentChanged(double value) => RefreshPreview();
-    partial void OnProfileNameChanged(string value) => RefreshPreview();
+    partial void OnKelvinChanged(double value) => OnDraftEdited();
+    partial void OnProfileNameChanged(string value) => OnDraftEdited();
+
+    private void OnDraftEdited()
+    {
+        if (_loadingEditor) return;
+        if (UsesNativeWhite)
+        {
+            _loadingEditor = true;
+            SelectedPreset = Presets.First(p => p.Profile == null && !p.IsNative);
+            _loadingEditor = false;
+        }
+        RefreshPreview();
+    }
 
     private void RefreshPreview()
     {
         if (_loadingEditor) return;
-        var target = UsesModeWhite
-            ? (_scheduledKelvin is int k ? GetWhite(k, 1) : (R: 1d, G: 1d, B: 1d))
-            : GetWhite((int)Math.Round(Kelvin), LuminancePercent / 100);
-        // The display already applies its current LUT to both swatches.
-        static byte PreviewChannel(double desired, double current) =>
-            (byte)Math.Round(Math.Clamp(desired / current, 0, 1) * 255);
-
-        PreviewBrush = new SolidColorBrush(Color.FromArgb(255,
-            PreviewChannel(target.R, _currentWhite.R), PreviewChannel(target.G, _currentWhite.G),
-            PreviewChannel(target.B, _currentWhite.B)));
-        TargetDescription = UsesModeWhite ? _modeDescription : $"{KelvinLabel} · {LuminanceLabel}";
+        var target = UsesNativeWhite ? (R: 1d, G: 1d, B: 1d) : PaperWhiteMapper.KelvinToRgbMultipliers((int)Math.Round(Kelvin));
+        static byte PreviewChannel(double desired, double current) => (byte)Math.Round(Math.Clamp(desired / current, 0, 1) * 255);
+        PreviewBrush = new SolidColorBrush(Color.FromArgb(255, PreviewChannel(target.R, _currentWhite.R),
+            PreviewChannel(target.G, _currentWhite.G), PreviewChannel(target.B, _currentWhite.B)));
+        TargetDescription = UsesNativeWhite ? UiLanguage.T("显示器原生白点", "Native display white") : KelvinLabel;
         OnPropertyChanged(nameof(KelvinLabel));
-        OnPropertyChanged(nameof(LuminanceLabel));
-    }
-
-    private static (double R, double G, double B) GetWhite(int kelvin, double scale)
-    {
-        var (r, g, b) = PaperWhiteMapper.KelvinToRgbMultipliers(kelvin);
-        return (r * scale, g * scale, b * scale);
     }
 
     public void StageDeletion()
@@ -215,7 +196,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
         Presets.Remove(SelectedPreset);
         var current = _displayId is not null && _coordinator.Profiles.TryGetValue(_displayId, out var p) &&
                       p.PaperWhiteEnabled ? p.ActivePaperProfileId : null;
-        SelectedPreset = Presets.FirstOrDefault(item => item.Profile?.Id == current) ?? Presets.Last();
+        SelectedPreset = Presets.FirstOrDefault(item => item.Profile != null && item.Profile.Id == current) ?? Presets.Last();
         Status = UiLanguage.T($"保存时将删除「{profile.Name}」。", $"“{profile.Name}” will be deleted on save.");
     }
 
@@ -225,13 +206,15 @@ public partial class PaperCalibrationViewModel : ObservableObject
         if (displayId is null || !_coordinator.Displays.ContainsKey(displayId))
         {
             Status = UiLanguage.T("所选显示器已断开连接。", "The selected display is disconnected.");
-            HasDisplay = false;
+            CanEdit = false;
             return false;
         }
 
         var selected = SelectedPreset?.Profile;
-        bool useModeWhite = UsesModeWhite;
-        if (!useModeWhite && NeedsCustomProfile(selected))
+        if (!CanEdit) return false;
+        bool useNative = UsesNativeWhite;
+        bool direct = !useNative && selected == null && string.IsNullOrWhiteSpace(ProfileName);
+        if (!useNative && !direct && NeedsCustomProfile(selected))
         {
             var custom = CreateCustomProfile(selected, displayId);
             if (custom is null) return false;
@@ -239,18 +222,19 @@ public partial class PaperCalibrationViewModel : ObservableObject
             var savedChoice = new CalibrationPreset(custom, custom.Name, $"{custom.Kelvin} K");
             var previous = Presets.FirstOrDefault(p => p.Profile?.Id == custom.Id);
             if (previous is null)
-                Presets.Insert(Presets.Count - 1, savedChoice);
+                Presets.Insert(Presets.Count - 2, savedChoice);
             else
                 Presets[Presets.IndexOf(previous)] = savedChoice;
             SelectedPreset = savedChoice;
             selected = custom;
         }
 
-        await _coordinator.SetPaperWhiteAsync(displayId, !useModeWhite, selected?.Id);
+        if (direct) await _coordinator.SetManualWhitePointAsync(displayId, (int)Math.Round(Kelvin));
+        else await _coordinator.SetPaperWhiteAsync(displayId, !useNative, selected?.Id);
         if (!_coordinator.Displays.ContainsKey(displayId) || !_coordinator.Profiles.TryGetValue(displayId, out var settings))
         {
             Status = UiLanguage.T("所选显示器已断开连接。", "The selected display is disconnected.");
-            HasDisplay = false;
+            CanEdit = false;
             return false;
         }
 
@@ -281,7 +265,6 @@ public partial class PaperCalibrationViewModel : ObservableObject
 
     private bool NeedsCustomProfile(PaperWhiteProfile? selected) =>
         selected is null || selected.Kelvin != (int)Math.Round(Kelvin) ||
-        Math.Abs(selected.LuminanceScale * 100 - LuminancePercent) > 0.51 ||
         (selected.IsBuiltIn ? !string.IsNullOrWhiteSpace(ProfileName) : ProfileName.Trim() != selected.Name);
 
     private PaperWhiteProfile? CreateCustomProfile(PaperWhiteProfile? source, string displayId)
@@ -290,7 +273,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
             p => p.DisplayId != displayId && p.ActivePaperProfileId == source.Id);
         string name = ProfileName.Trim();
         bool generateName = string.IsNullOrEmpty(name) || (!update && source?.Name == name);
-        if (generateName) name = $"{KelvinLabel} · {LuminanceLabel}";
+        if (generateName) name = KelvinLabel;
 
         bool Taken(string candidate) => Presets.Any(preset => preset.Profile is { } other &&
             (!update || other.Id != source?.Id) && (string.Equals(other.Name, candidate, StringComparison.OrdinalIgnoreCase) ||
@@ -309,11 +292,7 @@ public partial class PaperCalibrationViewModel : ObservableObject
         var profile = new PaperWhiteProfile
         {
             Name = name,
-            Kelvin = (int)Math.Round(Kelvin),
-            LuminanceScale = LuminancePercent / 100,
-            LuminanceNits = source is not null && source.LuminanceScale > 0
-                ? (int)Math.Round(source.LuminanceNits * LuminancePercent / (100 * source.LuminanceScale))
-                : (int)Math.Round(150 * LuminancePercent / 100)
+            Kelvin = (int)Math.Round(Kelvin)
         };
         if (update) profile.Id = source!.Id;
         return profile;

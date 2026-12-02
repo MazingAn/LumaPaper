@@ -21,6 +21,31 @@ public partial class AdaptationCoordinatorTests
     private static string TestPipeName() => $"LumaPaperTests-{Guid.NewGuid():N}";
 
     [Fact]
+    public async Task PerDisplayModeAndIndependentWhitePointRoundTripThroughTheRealPipe()
+    {
+        using var core = await CreatePipeTestHostAsync();
+        var name = TestPipeName();
+        await using var server = new SessionPipeServer(core, name);
+        server.Start();
+        using var ui = new RemoteSession(name);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await ui.ConnectAsync(timeout.Token);
+        await ui.SetDisplayModeAsync("one", AdaptationMode.SolarSchedule, timeout.Token);
+        await ui.SetManualWhitePointAsync("one", 4300, timeout.Token);
+        Assert.Equal(4300, ui.Profiles["one"].ManualWhitePointKelvin);
+        Assert.Equal(CoordinatorState.SolarTracking, ui.GetDisplayState("one"));
+        Assert.Equal(CoordinatorState.Manual, ui.GetDisplayState("two"));
+        await ui.SetManualBrightnessAsync("one", 37, timeout.Token);
+        await ui.SetManualWhitePointAsync("one", null, timeout.Token);
+        Assert.False(ui.Profiles["one"].PaperWhiteEnabled);
+        Assert.Equal(4300, ui.Profiles["one"].ManualWhitePointKelvin);
+        Assert.Equal(37, ui.Profiles["one"].CurrentBrightness);
+        Assert.Equal(CoordinatorState.Manual, ui.GetDisplayState("one"));
+        await ui.SetPaperWhiteAsync("one", true, "prof-warm-lamp-01", timeout.Token);
+        Assert.Null(ui.Profiles["one"].ManualWhitePointKelvin);
+    }
+
+    [Fact]
     public async Task PipeRunsHardwareWorkAndContinuationsOnTheResidentThread()
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
